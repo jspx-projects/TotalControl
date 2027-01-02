@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | specified; the shared engine library is implemented in core, TCS host-USB discovery and the co-hosted deferral are pending implementation |
+| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is pending implementation |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -44,7 +44,7 @@ in their options, not in their machinery.
 | controller | device | A human interface that sends messages to TotalControl and receives feedback. |
 | hosting domain | executor + store | The process that runs a controller instance and the store that keeps its configuration. Ownership follows the attachment host (§2.1). |
 | device domain | TCS | The unit's own MIDI ports and the device-hosted ARC key channel. TCS runs these instances. |
-| host domain | TCS or one GUI | The USB MIDI ports of a host machine, including an ARC USB on it. TCS runs them on the TCS host; a GUI runs them on its own host only when its TCS is remote or absent (§2.1). |
+| host domain | one GUI | The USB MIDI ports of a host machine, including an ARC USB on it. The GUI on that host runs them, whether its TCS is on the same host or remote (§2.1). |
 | network domain | TCS | The OSC listeners. TCS binds the sockets and runs them with or without a GUI (§2.1). |
 | transport domain | TCS | The MIDI bridge between the unit's DIN ports and host CC. TCS runs it (§2.1). |
 | controller slot | one of eight slots | One dialog column: MIDI Controller 1..4 or OSC Controller 1..4 (§9.1). A slot is bound to one instance of its domain. |
@@ -86,31 +86,50 @@ the executor. Editing always happens in a GUI.
 |---|---|---|---|
 | The unit's own MIDI ports | device | TCS | TCS settings (the `midi` settings page) |
 | The unit itself, no MIDI: ARC on the unit's remote-control socket (UCX mini-DIN) or ARC USB on a unit USB host port | device | TCS, through the device key channel (the unit forwards the key/encoder words) | TCS settings (the `arc` settings page); assignments per unit |
-| A USB MIDI port or ARC USB on the TCS host | host | TCS | TCS settings |
-| A USB MIDI port or ARC USB on a GUI's own host, when that GUI's TCS is remote or absent | host | that GUI | that GUI's GUI config |
+| A USB MIDI port or ARC USB on any host — the TCS host included | host | the GUI on that host | that GUI's GUI config |
 | The network (OSC) | network | TCS | TCS settings (the `osc` settings page) |
 | The MIDI bridge (unit DIN ↔ host CC) | transport | TCS | TCS settings |
 
-The device domain, the TCS-host controllers, OSC and the bridge run in TCS
-with or without a GUI. A controller on the unit's ports keeps working
-while no GUI runs. A GUI-owned controller runs only while that GUI runs.
-It is silent while no GUI is connected on its machine.
-One owning process per port. Ownership is decided before any port is
-opened, so two processes never open the same port.
+The device domain and OSC run in TCS with or without a GUI. A controller
+on the unit's ports keeps working while no GUI runs. A host-domain
+controller runs only while the GUI on its host runs; on the TCS host that
+GUI process runs for the server's lifetime, window shown or hidden
+(SERVER-SPEC, GUI supervisor). On a remote host the GUI is started by hand
+and the controller is silent while it does not run.
+One owning process per port. Ownership follows attachment, so two
+processes never open the same port.
 
-#### Co-hosting detection
+The executor follows the attachment host. TCS opens the unit's own ports
+and nothing else. The GUI on a host opens that host's USB MIDI ports —
+Mackie surfaces, generic MIDI controllers and the ARC USB — whether its
+TCS is on the same host or remote. A standalone GUI with no TCS runs
+every domain locally. No co-hosting derivation decides ownership.
 
-A GUI derives whether its TCS is on the same host from the link transport
-([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §2):
+The driver forwards each unit DIN port to a host rawmidi device
+(MIDI-SPEC §3, §4), so host software sees the DIN ports as ordinary MIDI
+ports. The bridge law: DIN input also reaches host MIDI consumers while
+TCS runs a controller on that port, and host writes to that port merge
+with the controller's feedback writes on DIN out. A DIN port with no
+controller configured is not opened by TCS; host software uses it
+directly. Whether the configured case forwards in addition to executing
+is the open item in §13.
 
-| Link transport | Meaning | Host USB MIDI ownership |
-|---|---|---|
-| Unix stream socket, or loopback TCP | same host (co-hosted) | the GUI defers to TCS; TCS owns and stores that host's controllers |
-| Non-loopback TCP | remote | the GUI owns and stores its own host's controllers |
-| No TCS (standalone) | absent | the GUI owns its own host's controllers |
-
-A co-hosted GUI opens no host USB MIDI port. TCS already owns it. A remote
-or standalone GUI owns its own host's ports. TCS cannot reach those ports.
+The unit firmware can execute a Mackie surface on DIN itself. The
+standalone-MIDI gate enables that firmware execution. Gate on: the unit
+interprets the Mackie subset and the channel-1 notes at DIN and sends
+LED/display feedback and notes, with no host software interpreting.
+Gate off: DIN input reaches the host only, and host software executes
+it. The gate is a device word (UCX `0x3d43`, products 6 and 10;
+[`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)).
+The UCX has no unit menu for this word; the host sets it (reference:
+TotalMix FX `Options/Enable MIDI Control`, stored in the Setups).
+Display models also expose it in the unit menu. The reference persists
+it as `DeviceSettings/StandAloneMidi` and flushes it on change.
+TO-BE: TotalControl edits the gate on the `midi` settings page,
+persists it in TCS settings, and the backend writes the family gate
+word. TotalControl does not write it yet (E32). Whether DIN input still forwards to the host
+while the gate is on, so one surface would execute twice, is the open
+item in §13.
 
 One GUI runs per host. Several GUIs may connect to one TCS, each on a
 different host. Their controllers attach to different hosts, so ownership
@@ -121,11 +140,8 @@ never overlaps and no GUI-versus-GUI port arbitration is needed.
 The GUI always presents the full port menu and every controller option.
 The GUI is the surface the user sees. Ownership and hosting are invisible
 to the user. Two discovery sources feed the one menu: TCS-derived ports
-(the unit MIDI ports plus the TCS host's USB MIDI) and GUI-local ports
-(the GUI's own host USB MIDI, only when remote or standalone). When
-co-hosted, the GUI-local source is empty because TCS already discovers
-that host's ports. The menu still lists the TCS-derived unit and host-USB
-ports.
+(the unit MIDI ports) and GUI-local ports (the GUI host's own USB MIDI,
+the ARC USB included).
 
 One unified controller menu lists every port and states the domain of
 every entry. A device-domain entry is marked as a unit port. A host-domain
@@ -583,17 +599,25 @@ The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
-| 1 | Enable MIDI | checkbox, the master switch of the MIDI part |
-| 2 | Show MIDI debug log | checkbox |
-| 3 | Controller | listbox: one entry per device of §5.1 |
-| 4 | MIDI In / MIDI Out | two checkboxes for the selected device |
-| 5 | Protocol | listbox: the Mackie Control definition, preselected by §5.3 |
-| 6 | Controller options | section: the presentation of the selected definition, §4.6, when one is loaded |
-| 7 | Assignment | the assignment table of §4.5, inside the Controller options section when present |
+| 1 | Standalone MIDI | checkbox, the unit firmware gate (TO-BE, E32); independent of row 2 |
+| 2 | Enable MIDI Control | checkbox, the master switch of the MIDI part |
+| 3 | Show MIDI debug log | checkbox |
+| 4 | Controller tabs `1`–`4` | tab strip at the head of the Controller section, with the slot's `In Use` checkbox |
+| 5 | MIDI In | listbox: `None` plus one entry per device of §5.1, for the selected slot |
+| 6 | MIDI Out | listbox: `None` plus the same entries, the selected slot's feedback port |
+| 7 | Protocol | listbox: the Mackie Control definition, preselected by §5.3, for the selected slot's bound controller |
+| 8 | Protocol options | subsection of the Controller section: the presentation of the selected definition, §4.6, when one is loaded |
+| 9 | Assignment | the assignment table of §4.5, inside the Protocol options subsection when present |
 
-The Controller options heading carries a tooltip naming the definition file.
+Each slot is an independent settings page.
+Its `In Use` state, MIDI In port, MIDI Out port, protocol, option values and key assignments are stored per slot; selecting another slot recalls that slot's stored rows.
+An active slot with MIDI In `None` runs no instance.
+An active slot with MIDI Out `None` runs its instance without feedback, and its channel block is not marked as the remote target.
+Choosing a MIDI In port already assigned to another slot moves that port to the selected slot, leaving the other slot active with MIDI In `None`.
+
+The Protocol options heading carries a tooltip naming the definition file.
 No row shows a file and version line.
-`Enable MIDI` switches the whole MIDI part. With `Enable MIDI` off the engine opens no
+`Enable MIDI Control` switches the whole MIDI part and enables the Controller section. With it off the engine opens no
 port. The device, protocol and option choices stay stored while it is off.
 Every change applies at once. An option with `requires` is grayed out while
 the requirement is off.
@@ -665,9 +689,10 @@ GUI's masks unchanged.
 The engine applies the main hide state when it builds a controller's
 channel list: a main-hidden channel is in no controller's list, and
 navigation, banks and windows count visible channels only. Feedback
-uses the same list: a hidden channel receives no feedback. The slot
-bits bind to an instance when the slot is assigned (§13); until then no
-instance reads them.
+uses the same list: a hidden channel receives no feedback.
+Instances are bound to slot pages (§2.1): TCS runs the device-domain
+pages, and the GUI on each host runs that host's host-domain pages.
+Filtering a controller's channel list by its slot bits is open (§13).
 
 The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
@@ -692,8 +717,8 @@ every other channel there.
 
 In TotalControl the dialog opens from the Options menu as `Channel Layout`,
 below `Remote`. It is one dialog with the three family tabs. The
-controller columns of a slot whose instance is not enabled are shown but
-inert: no instance reads them until the slot is bound (§9, §2.1).
+controller columns of a slot with no enabled instance are shown but
+inert.
 Edits apply at once and persist per the table above.
 OK closes the dialog. Cancel closes it and restores the main hide state,
 the slot bits and the assigned colours to their state at open time.
@@ -703,9 +728,10 @@ the slot bits and the assigned colours to their state at open time.
 | Data | Where | Why |
 |---|---|---|
 | Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
-| TCS-host USB MIDI and ARC USB: enable, per-device in/out and protocol, option values, assignments | TCS settings | TCS owns its own host's controllers (§2.1) |
+| Host USB MIDI and ARC USB on the TCS host: enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the GUI on that host runs its host domain (§2.1) |
 | GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
+| Standalone-MIDI gate | TCS settings | device word; the backend writes the family gate word (§2.1); TO-BE, E32 |
 | Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
 | Assigned strip colour, per channel and family | that GUI's workspace view | presentation state (§9.1) |
 | Debug log | memory only | a diagnostic |
@@ -719,6 +745,17 @@ so the enable state survives a unit switch; a separate USB card uses
 It never counts a USB card. `<card_id>:<i>` counts that card's ports only.
 Each `<i>` is the port's ordinal among that card's ports.
 A gap in rawmidi numbering does not change any port's ordinal.
+The TCS settings `midi` document carries the device-domain projection
+of the one controller document: device-domain pages, their per-slot
+option values and assignments, and the legacy device choices keyed by
+a device-domain key.
+Each GUI config carries that host's host-domain projection: the
+host-domain pages, their per-slot values and assignments, and the
+legacy choices keyed by a host key.
+The GUI presents the union of the two projections.
+An edit to a page goes to its owner's store (§2.1).
+A page with no input key belongs to neither domain yet and rides in
+the host projection as a GUI-side preset.
 
 | Field | Shape |
 |---|---|
@@ -769,9 +806,10 @@ action, a new state or a new behaviour.
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
-| open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
-| open | MIDI bridge semantics (§2.1): which port pairs, thru vs merge, feedback direction, and a hardware CC device vs a virtual application port. Deciding evidence: a capture of the reference DIN↔host-CC forwarding |
+| open | Applying the visibility slot bits in controller channel lists (§9.1): instances are bound to slot pages, and no instance reads the slot bits yet. The mask is GUI-local (§9.1); TCS-run instances read it once it is served in TCS-state |
+| open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
+| open | Standalone-MIDI gate forwarding (§2.1): with the firmware gate on, DIN Mackie input executes in the unit and must not also execute in TCS. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present or absent on the host port, and a fader move from the surface moves the mixer once or twice. The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |
 
 ## 14. Code map
 

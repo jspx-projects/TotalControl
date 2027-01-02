@@ -83,9 +83,7 @@ pub fn all_devices() -> Vec<MidiDevice> {
             .trim_start_matches(':')
             .trim()
             .to_string();
-        let is_usb = std::fs::read_link(format!("/sys/class/sound/card{card}/device"))
-            .map(|p| p.to_string_lossy().contains("usb"))
-            .unwrap_or(false);
+        let is_usb = totalcontrol_core::controllers::discover::card_is_usb(card);
         for midi in 0..8u32 {
             let node = PathBuf::from(format!("/proc/asound/card{card}/midi{midi}"));
             if !node.exists() {

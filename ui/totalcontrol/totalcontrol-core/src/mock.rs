@@ -695,6 +695,13 @@ impl MockDevice {
         Ok(())
     }
 
+    pub fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if let Some(playback) = self.playbacks.get_mut(idx) {
+            playback.phase = on;
+        }
+        Ok(())
+    }
+
     /// The EQ slot of one input.  The mock profile decides whether the
     /// channel carries EQ; the index alone does not.
     fn input_eq_mut(&mut self, idx: usize) -> Result<&mut InputEq, Error> {
@@ -753,7 +760,10 @@ impl RmeDevice for MockDevice {
         // `TOTALCONTROL_MOCK_CC` still hides the protocol-only controls.
         caps.protocol_features = self.protocol_features;
         caps.class_compliant = !self.protocol_features;
-        if !self.protocol_features {
+        // Only a class-compliant narrowing clears these: a profile that
+        // has no protocol features by nature (the UC) keeps reporting
+        // its own caps, like the real backend does.
+        if !self.protocol_features && self.profile.capabilities().protocol_features {
             caps.eq = false;
             caps.low_cut = false;
             caps.loopback = false;
@@ -1642,6 +1652,10 @@ impl RmeDevice for MockDevice {
         <MockDevice>::set_playback_ms_proc(self, idx, on)
     }
 
+    fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_playback_phase(self, idx, on)
+    }
+
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.settings.dim = on;
         Ok(())
@@ -2488,13 +2502,15 @@ mod tests {
             // Capabilities are the profile row's, narrowed only by the
             // documented class-compliant personality switch: the
             // protocol answer follows the personality flag, and a
-            // non-protocol personality loses eq/low_cut/loopback/
-            // phase/stereo_split.
+            // narrowed protocol profile loses eq/low_cut/loopback/
+            // phase/stereo_split. A profile with no protocol features
+            // by nature (the UC) keeps its own caps, like the real
+            // backend (`MockDevice::capabilities`).
             let caps = dev.capabilities();
             let mut expected = profile.capabilities();
             expected.protocol_features = dev.protocol_features();
             expected.class_compliant = !dev.protocol_features();
-            if !dev.protocol_features() {
+            if !dev.protocol_features() && profile.capabilities().protocol_features {
                 expected.eq = false;
                 expected.low_cut = false;
                 expected.loopback = false;

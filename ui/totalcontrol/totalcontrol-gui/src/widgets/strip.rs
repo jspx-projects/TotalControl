@@ -29,7 +29,7 @@ use crate::widgets::pause_mark::{pause_mark, LETTER_GAP_RATIO};
 /// Full-strip height at scale 1.0.  Every full strip is pinned to this
 /// height (inputs, playback and outputs), and the Settings/Trim/EQ slideouts
 /// use the same value, so a slideout always matches the channel beside it.
-pub(crate) const STRIP_H: f32 = 350.0;
+pub(crate) const STRIP_H: f32 = 360.0;
 
 const SETTINGS_GLYPH: f32 = 17.0;
 /// Tab glyph size for the Trim/EQ/Dynamics slideout tabs, just under
@@ -233,9 +233,8 @@ pub(crate) const EQ_FLYOUT_W: f32 =
 pub(crate) const EQ_FLYOUT_H: f32 = STRIP_H;
 
 /// Height of the EQ slideout's row 3 (the band type buttons) at
-/// scale 1: their text at the default line height (`1.3 ×
-/// TEXT_XS`) plus tight vertical padding — the buttons carry no
-/// fixed height, so this is their natural height. Budgeted in
+/// scale 1: the one slideout button height (`BUTTON_H`, §2.5),
+/// the fixed height the type buttons take. Budgeted in
 /// `eq_plot::PLOT_H` and in the type dropdown's anchor, so the
 /// panel fits its fixed height exactly instead of overflowing it
 /// by the line-height excess and scrolling.
@@ -247,9 +246,9 @@ pub(crate) const EQ_TYPE_ROW_H: f32 = totalcontrol_layout::SLIDEOUTS.section_row
 pub(crate) const EQ_PLOT_TOP_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_top_gap;
 
 /// Gap between the response plot and the type row below it at
-/// scale 1: a third of the former plot gap, so the plot stands
-/// close over the first knob row under it and takes the saved
-/// height itself.
+/// scale 1: the standard slideout row gap, so the type selector
+/// buttons keep at least the minimum button distance (§2.5) from
+/// the plot over them. The plot takes the saved height itself.
 pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 
 /// Gap between successive knob rows (gain, freq, Q, low cut) at
@@ -260,8 +259,9 @@ pub(crate) const EQ_PLOT_GAP: f32 = totalcontrol_layout::SLIDEOUTS.plot_gap;
 pub(crate) const EQ_KNOB_GAP: f32 = totalcontrol_layout::SLIDEOUTS.knob_gap;
 
 /// Gap below the EQ panel's type row, before the gain row, at
-/// scale 1. The low-cut frequency knob's `Hz` label row under it
-/// is funded by this gap and the EQ plot (`eq_plot::PLOT_H`).
+/// scale 1. The low-cut frequency knob is a unit knob (`Hz` inside
+/// its disc): no label row stands under it, and the EQ plot
+/// (`eq_plot::PLOT_H`) funds its full-disc segment.
 pub(crate) const EQ_TYPE_GAP: f32 = totalcontrol_layout::SLIDEOUTS.type_gap;
 
 /// The EQ panel's six inter-row gaps at scale 1, in row order:
@@ -283,13 +283,10 @@ pub(crate) const TITLE_TOP: f32 = totalcontrol_layout::CONTENT_Y;
 /// Height of the channel title row (`NAME_H` at scale 1).
 pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
 
-/// Height of the EQ slideout's row 1 at scale 1: the strip-name
-/// text (`TEXT_STRIP_NAME`, equal to `TITLE_H`) at the default
-/// line height, `1.3 × TITLE_H`. The EQ and hamburger button
-/// faces are this tall, so their text line box fills the face
-/// exactly and the glyphs sit centred on the face — at
-/// `TITLE_H` the line box overflows the face and the glyphs
-/// ride low, spilling past its bottom edge.
+/// Height of the EQ slideout's row 1 at scale 1: the one mixer
+/// button height (`BUTTON_H`, the front M/S/CUE height). The EQ
+/// and hamburger button faces are this tall and take the standard
+/// button font, like every slideout button face (GUI-SPEC §2.5).
 pub(crate) const EQ_HEADER_H: f32 = totalcontrol_layout::SLIDEOUTS.header_h;
 
 /// Width of the EQ slideout's hamburger button at scale 1: a little
@@ -506,9 +503,11 @@ pub struct StripParams<'a> {
     /// Whether this input has an EQ strip at all (the 4 analog inputs
     /// only — see `InputChannel::eq`).
     pub has_eq: bool,
-    /// Whether the EQ is currently engaged — lights up the trigger button
-    /// even when its flyout isn't open, like the 48V/PAD toggles.
-    pub eq_enabled: bool,
+    /// Whether any EQ slideout section is active (the EQ section or
+    /// low cut): lights the strip's EQ tab while the slideout is
+    /// closed, under the same one lighting law as `dynamics_active`.
+    /// The tab itself suppresses the light while its slideout is open.
+    pub eq_active: bool,
     /// Whether this channel has a Trim control — every hardware input
     /// (analog and digital alike, unlike `has_gain`); Playback and Output
     /// keep an empty tab slot instead.
@@ -532,9 +531,13 @@ pub struct StripParams<'a> {
     /// the Settings flyout for every channel kind.
     pub stereo_linked: bool,
     /// Which flyout (if any) is currently open *for this strip* — lights
-    /// up the matching trigger (gear icon for `Settings`, the route
-    /// button for `Route`); `app.rs` owns the actual popover content.
+    /// up the matching trigger (gear icon for `Settings`); `app.rs`
+    /// owns the actual popover content.
     pub open_flyout: Option<FlyoutKind>,
+    /// Whether this strip's submix selector menu (the central menu
+    /// card over the bottom selector button) is the open one —
+    /// lights the selector face.
+    pub submix_menu_open: bool,
     pub mute: bool,
     /// First mute group (1-based) holding this channel, if any.
     /// Set by `app::finish_params`.
@@ -697,6 +700,26 @@ pub(crate) fn centered_label_colored_auto<'a>(
         )))
         .center()
         .into()
+}
+
+/// A coloured label that fills its button's content box and centres
+/// on both axes: the coloured form of [`centered_label`], for buttons
+/// whose text colour is state-dependent (the EQ/DYN header toggles).
+pub(crate) fn centered_label_colored<'a>(
+    s: &'a str,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    container(
+        text(s)
+            .size(size)
+            .color(color)
+            .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+                size,
+            ))),
+    )
+    .center(Length::Fill)
+    .into()
 }
 
 /// A row label for an opened menu or listbox: fill the row width, but keep
@@ -939,7 +962,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
     };
     let field = container(
         text(label)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_STRIP_BUTTON * scale)
             .color(theme::text_sec())
             .wrapping(advanced_text::Wrapping::None),
     )
@@ -1049,8 +1072,12 @@ fn minimize_button(
         .into()
 }
 
-/// Full-width submix selector.  The label stays centred on the channel while
-/// the arrow sits at the right edge.
+/// Full-width submix selector: the strip-bottom button showing the
+/// selected submix bus. The label stays centred on the channel while
+/// the arrow sits at the right edge. Pressing it toggles the
+/// central menu card (`widgets::menu`, drawn by `app.rs` over the
+/// row) listing the output buses — the Control Room Assign
+/// button's law: a triangle marks that a menu opens.
 fn submix_button<'a>(
     cid: ChannelId,
     label: String,
@@ -1083,7 +1110,7 @@ fn submix_button<'a>(
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .style(theme::toggle_button(open, theme::ACCENT))
-            .on_press(Message::ToggleFlyout(cid, FlyoutKind::Route))
+            .on_press(Message::ToggleSubmixMenu(cid))
         .into()
 }
 
@@ -1737,7 +1764,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         slideout_tab(
             "EQ",
             eq_open,
-            p.eq_enabled,
+            p.eq_active,
             Message::ToggleFlyout(cid, FlyoutKind::Eq),
             scale,
             tabs[2].width,
@@ -1894,7 +1921,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         submix_button(
             cid,
             p.bus_label.clone(),
-            p.open_flyout == Some(FlyoutKind::Route),
+            p.submix_menu_open,
             scale,
             rect.width,
             rect.height,
@@ -2077,7 +2104,11 @@ mod tests {
                     "expand top",
                 );
                 close(geo.expand_h, level.height, "expand h");
-                let bottom = level.y + geo.expand_h + geo.gap + geo.submix_h;
+                // Rendered stack: the content box is fixed at
+                // STRIP_H − submix_h and the footer follows with no
+                // spacing, so the card bottom is the expand bottom
+                // plus the footer height (no gap between them).
+                let bottom = level.y + geo.expand_h + geo.submix_h;
                 close(bottom, STRIP_H * scale, "card bottom");
             }
         }
@@ -2155,11 +2186,9 @@ mod tests {
         let close = |a: f32, b: f32, what: &str| {
             assert!((a - b).abs() < 1e-3, "{what}: {a} vs {b}")
         };
-        // The header row is the nameplate text at its default line
-        // height, centred on the channel title row: same centre,
-        // so the baseline matches the strip name's while the
-        // glyphs centre on the taller button faces.
-        close(EQ_HEADER_H, 1.3 * TITLE_H, "header height");
+        // The header row takes the one slideout button height
+        // (BUTTON_H, §2.5), centred on the channel title row.
+        close(EQ_HEADER_H, totalcontrol_layout::BUTTON_H, "header height");
         close(
             EQ_TOP + EQ_HEADER_H / 2.0,
             TITLE_TOP + TITLE_H / 2.0,
@@ -2167,7 +2196,7 @@ mod tests {
         );
         close(
             EQ_TYPE_ROW_H,
-            1.3 * theme::TEXT_XS + 2.0 * theme::SPACE_TIGHT,
+            totalcontrol_layout::BUTTON_H,
             "type row height",
         );
         // The plot stands close in the grid (one rule for both
@@ -2177,7 +2206,7 @@ mod tests {
         close(EQ_PLOT_TOP_GAP, theme::SPACE_TIGHT, "plot top gap");
         close(
             EQ_PLOT_GAP,
-            2.0 * theme::SPACE_SM / 3.0,
+            totalcontrol_layout::SLIDEOUTS.row_gap,
             "plot gap",
         );
         // Successive knob rows step by one full knob box: the
@@ -2200,7 +2229,7 @@ mod tests {
                 + EQ_GAPS_TOTAL
                 + EQ_TYPE_ROW_H
                 + 4.0 * EQ_KNOB_BOX_H
-                + totalcontrol_layout::SLIDEOUTS.knob_label_h
+                + (EQ_KNOB_BOX - EQ_KNOB_BOX_H)
                 + crate::widgets::eq_plot::PLOT_H
                 + theme::FLYOUT_PAD,
             STRIP_H,
@@ -2217,7 +2246,7 @@ mod tests {
             .rect(ElementPlacement::Level)
             .expect("the built-in layout has a level readout");
         assert!((plus_y - level.y).abs() < 1e-4);
-        let bottom = plus_y + geo.expand_h + geo.gap + geo.submix_h;
+        let bottom = plus_y + geo.expand_h + geo.submix_h;
         assert!((bottom - STRIP_H).abs() < 1e-4);
     }
 

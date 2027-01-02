@@ -16,7 +16,7 @@ use crate::prefs::SyncDirection;
 /// core (`totalcontrol_core::controllers::settings`); this re-export
 /// keeps the historical crate path.
 pub use totalcontrol_core::controllers::settings::{
-    ControllerSettings, ControllerValue,
+    ControllerSettings, ControllerValue, SlotChoice, MIDI_CONTROLLER_SLOTS, is_device_key,
 };
 
 /// Full-scale samples that trigger OVR, as exposed by TotalMix FX.

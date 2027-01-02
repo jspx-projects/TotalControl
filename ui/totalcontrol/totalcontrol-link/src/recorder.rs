@@ -669,6 +669,10 @@ impl RmeDevice for Recorder {
         self.chan_on(1, idx, 0x0008, on);
         self.inner.set_playback_ms_proc(idx, on)
     }
+    fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(1, idx, 0x0007, on);
+        self.inner.set_playback_phase(idx, on)
+    }
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.audio("an12", on);
         self.inner.set_an12(on)

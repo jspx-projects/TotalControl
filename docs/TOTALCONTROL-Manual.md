@@ -1122,6 +1122,10 @@ When unzoomed, the mixer fills the window height.
 Dragging a window edge rescales the strips live, up and down, in both
 the two-row and three-row layouts.
 Ctrl+wheel over the mixer zooms the content in steps.
+Ctrl+wheel over the settings window changes that window's text size.
+Ctrl+wheel over a debug log window changes that log's text size.
+Ctrl+wheel over the top bar changes the top bar's and the menus' text size.
+No other window's text changes, and the mixer size stays unchanged.
 Zoomed content keeps its size when the window is resized smaller; the
 page scrolls instead.
 Growing the window until it fits the zoomed content absorbs the zoom:
@@ -1454,7 +1458,9 @@ This is the same model as the host application:
   and before the sends; the meter on an output shows the finished bus.
 
 Selecting an output is done on that output's strip, from the routing field
-at its foot. Its Main entry selects the Main display instead of a
+at its foot. The field shows the selected output and opens a menu
+above it listing every output; the current output is marked in the
+menu. Its Main entry selects the Main display instead of a
 hardware output. Input and playback strips then show the loudest routed
 send, and moving a fader shifts every routed send of that channel together.
 The Control Room's Main Out is a hardware output like any other: selecting
@@ -1602,7 +1608,9 @@ every channel of one type shows the same panel shape:
   `MS proc` and phase.
 - Inputs from channel 9 on: `stereo`, `width`, `send FX`, `MS proc` and
   phase.
-- Software playback: like the top inputs but without microphone features.
+- Software playback: `stereo`, `width`, `send FX`, `MS proc` and
+  phase (`Ø L` / `Ø R`, each side independently) — the top inputs
+  without microphone features.
 - Hardware outputs: `stereo`, the reference dropdown, `return FX`, phase,
   `no trim`, `talkback` receive and `loopback`.
 
@@ -1639,7 +1647,10 @@ Notes:
 - `loopback` makes this output's signal available on its input channel, so
   recording software can capture what the output plays. The input meter keeps
   showing the physical input; the loopback signal is only in the record path.
-  `no trim` and `talkback` receive are host-side settings.
+  `no trim` and `talkback` receive are host-side settings. Both buttons
+  stand at the bottom of the output panel, just under a separator
+  line. A second separator line stands
+  under the top button row of every channel settings panel.
 
 On/off controls sit at the left of their row. Engaged switches light orange
 (`48V`, `stereo`, `autoset`, `inst`, and others) or green (phase).
@@ -2183,13 +2194,15 @@ second row of tabs directly under the settings window's tab row.
 
 The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
-default. The choice sets the text size in every settings page — the
-settings window's tabs, ARC and Channel Layout — and
-takes effect at once. It does not change the mixer zoom. The mixer window's
-top bar follows this setting instead of the mixer zoom: its labels run
-2 pt larger than the chosen size, and the bar itself grows and shrinks
-with the setting. The choice is
-saved in the GUI config, so each window keeps its own size.
+default. The choice sets the text size of the settings window — every
+settings page: the tabs, ARC and Channel Layout — and takes effect at
+once. It does not change the mixer zoom or any other window's text.
+The mixer window's top bar has its own dialog text size instead of
+the mixer zoom: its labels run 2 pt larger than that size, and the
+bar itself grows and shrinks with it; Ctrl+wheel over the top bar
+changes it. Each debug log window likewise keeps its own text size,
+changed by Ctrl+wheel over the log. Every window's choice is saved
+in the GUI config.
 
 `Reset Mix` lists the standard mixes:
 
@@ -2835,7 +2848,7 @@ shipped values at zoom 1 are:
 | Field | Value | Meaning |
 |---|---:|---|
 | `strip_w` | 90 | Strip width |
-| `strip_h` | 350 | Strip height |
+| `strip_h` | 360 | Strip height |
 | `strip_gap` | 5 | Gap between neighbouring strips in a row |
 | `content_x` | 6 | Left inset of the content box |
 | `content_w` | 78 | Content box width |
@@ -3177,18 +3190,20 @@ Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
    on a different computer — one running the GUI against a remote
    TotalControl — runs in that GUI, so that computer needs TotalControl GUI
    running. OSC runs in TotalControl and needs no window.
-2. On the MIDI page, turn on `Enable MIDI`. Pick the controller in the
-   `Controller` list — every USB MIDI port and the unit's own ports are
-   listed — then check `MIDI In` (and `MIDI Out` for feedback). Each checked
-   input runs one controller, and changes take effect immediately. Several
+2. On the MIDI page, turn on `Enable MIDI Control`. In the `Controller`
+   section, pick a tab from 1 to 4: each tab is one controller's own settings
+   page, and the rows below it store that controller's settings. Check
+   `In Use`, then pick its port in `MIDI In` — every USB MIDI port and the
+   unit's own ports are listed — and optionally a different port in
+   `MIDI Out` for feedback. Changes take effect immediately. Up to four
    controllers can run at once.
 3. The `Protocol` list preselects the matching definition. The
-   `Controller options` heading names the definition file in its tooltip.
-   The options below belong to that definition.
+   `Protocol options` heading names the definition file in its tooltip.
+   The options below belong to the selected controller.
 4. Move a fader: the matching channel strip moves, and its name turns
    brown while it is in the surface's 8-channel window.
 
-Every entry in the `Controller` list names where it lives: a unit port or
+Every entry in the `MIDI In` and `MIDI Out` lists names where it lives: a unit port or
 a local USB port. You always see and edit the full list in the GUI. Where
 a controller runs depends on where it is plugged in. On the TotalControl
 computer it runs in TotalControl, and its settings are stored there and
@@ -3208,12 +3223,16 @@ Mackie options: `Full Mackie protocol` (off leaves only the simple CC
 commands below), `Submix linked`, `Full LCD support`, `Send user defined
 names`, `Map Stereo to 2 Mono Channels`, `Submix Selection in
 Input/Playback Row`, `Disable MIDI in background`, `Send level messages`
-and `Peak hold`. Leave `MIDI Out` unchecked when no feedback is needed.
-`Show MIDI debug log` opens the traffic panel.
+and `Peak hold`. Leave `MIDI Out` on `None` when no feedback is needed;
+the controller still works, but its channel block is not marked as the
+remote target.
+`Show MIDI debug log` opens the MIDI traffic in its own floating window,
+which you can move outside the mixer window; it carries `Clear` and
+`Copy`, and closing it with the window's close unchecks the box.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
 the `ARC USB Settings` tab of `Options > ARC`, not in the
-`Controller` list of the MIDI page.
+`MIDI In`/`MIDI Out` lists of the MIDI page.
 Its 15 keys
 and the footswitch trigger Control Room actions, the encoder adjusts the
 volume of its target (Main Out or a phones mix), and the key LEDs follow
@@ -3315,9 +3334,22 @@ input. TotalControl sends a detection note every 500 ms; if it hears it
 back, it disables that controller until you re-enable it. A surface whose
 faders snap back by themselves is usually in such a loop.
 
-The unit's own stand-alone MIDI control (the unit acts as the host when
-no computer is connected) is a device mode, not a TotalControl feature;
-see the device protocol specifications.
+**Stand-alone MIDI control.** The unit can execute a Mackie surface at
+its DIN ports itself, with no computer interpreting the MIDI: the
+surface then controls the mixer even with no host software running.
+TotalControl controls this mode with the `Standalone MIDI` switch on
+the MIDI settings page. With the switch on, the firmware interprets
+the Mackie subset — channel faders and V-Pots 1–8 (pressing a V-Pot
+centers pan), channel/bank/row moves, STOP = Dim, EQ = master mute,
+mute/select/rec per channel, F1–F6 = Setup 1–6 — and the channel-1
+notes Dim (`0x5D`) and Setup 1–6 (`0x36`–`0x3B`), always in View
+Submix mode, and it sends LED/display feedback to the surface.
+Talkback, Mono, Solo, relative fader ganging and monitor switching
+are not available in this mode. Leave the switch off when you do not
+need it: with it on, the unit reacts to MIDI notes after power-on and
+sends notes itself. With the switch on, the firmware executes the
+surface, so do not also configure the same DIN port as a TotalControl
+controller.
 
 ### OSC
 
@@ -3336,8 +3368,10 @@ the socket binds on all interfaces so the controller can reach the
 TotalControl computer. Allow the ports through the firewall. Do not run
 two controllers on the same feedback port.
 
-`Show OSC debug log` below the enable switch opens the traffic panel; it
-is greyed out until OSC is enabled and closes when OSC is switched off.
+`Show OSC debug log` below the enable switch opens the OSC traffic in its
+own floating window; it is greyed out until OSC is enabled. The window stays
+open when OSC is switched off; close it from its header or its window
+close, which unchecks the box.
 
 `RME 1.96` is the banked RME 1.96 address space. The older 1.90
 classic surface is not supported. `RME Global` is the absolute-channel RME

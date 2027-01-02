@@ -521,3 +521,10 @@ No unit dump has been measured for this class yet.
 1. Measured startup dump.
    A unit capture of the class dump verifying the end-of-dump point and
    the word count behind the `0x3080` sentinel of §9.
+2. Settings words `0x3078..0x307f`.
+   An external decode names them optical out, S/PDIF format, CC mode,
+   CC mix, standalone MIDI, standalone ARC, lock keys and remap keys
+   in that order (standalone MIDI reported at `0x307c`), in the same
+   layout as the packed-family tail words `0x3d41`–`0x3d45`.
+   Deciding evidence: a USBH19 flush decode or a unit capture of a
+   gate write from the unit menu or the reference.

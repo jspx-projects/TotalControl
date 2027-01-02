@@ -1703,6 +1703,17 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Invert one software-playback channel's phase.  Playbacks have no
+    /// DSP phase register; the packed backends store the flag and negate
+    /// every matrix coefficient of that source (the FX send negates by
+    /// the same flag).  Each side is independent, linked or split.
+    fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Playback phase is not supported on this backend".into(),
+        ))
+    }
+
     /// AN 1>2 toggle (0x17 wIdx=0x1000 flag).
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;

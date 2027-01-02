@@ -23,7 +23,7 @@ use totalcontrol_link::Recorder;
 
 use crate::backend::Backend;
 use crate::controllers::engine::{DispatchCtx, FeedbackCtx, InstanceState};
-use crate::host_settings::{ControllerSettings, ControllerValue};
+use crate::host_settings::{ControllerSettings, ControllerValue, is_device_key};
 use crate::link::{broadcast, EngineShared, Writers};
 use crate::meter;
 use crate::osc::{OscConfig, OscDialect, OscHandle};
@@ -1649,6 +1649,94 @@ struct OscWorker {
     force_global: bool,
 }
 
+/// One desired MIDI instance: `(protocol, restart hash, option
+/// values, key assignments, input port, output port, ARC executor
+/// config)`, keyed by slot (`slot{n}`) or the ARC synthetic key.
+type DesiredMidiInst = (
+    String,
+    String,
+    BTreeMap<String, ControllerValue>,
+    BTreeMap<String, String>,
+    Option<crate::mackie::MidiPort>,
+    Option<crate::mackie::MidiPort>,
+    Option<totalcontrol_core::program_keys::ProgramKeysConfig>,
+);
+
+/// The MIDI instances TCS runs from the current settings
+/// (CONTROLLER-SPEC §2.1): the device-domain slots only — TCS opens
+/// the served unit's own ports and nothing else; host ports run in
+/// the GUI on their host. A slot whose output key names a host port
+/// runs input-only here (feedback to a host port is the GUI's job on
+/// its own slots). The ARC USB surface keeps its separate synthetic
+/// instance from the `arc` settings page.
+fn desired_midi_instances(
+    midi_cfg: &ControllerSettings,
+    arc_cfg: &ArcCfg,
+    arc_assignments: &totalcontrol_core::program_keys::ProgramKeysConfig,
+    resolve: &dyn Fn(&str) -> Option<crate::mackie::MidiPort>,
+) -> HashMap<String, DesiredMidiInst> {
+    let mut desired: HashMap<String, DesiredMidiInst> = HashMap::new();
+    if midi_cfg.enabled {
+        for (slot, choice) in midi_cfg.effective_slots().iter().enumerate() {
+            if !choice.in_use || choice.input_key.is_empty() || !choice.device_domain() {
+                continue;
+            }
+            // The ARC definition runs only through the ARC surface
+            // configuration below, never as a generic controller
+            // protocol.
+            if choice.protocol.is_empty() || choice.protocol == "rme_arc_usb" {
+                continue;
+            }
+            let pin = resolve(&choice.input_key);
+            let pout = if choice.output_key.is_empty() || !is_device_key(&choice.output_key) {
+                None
+            } else {
+                resolve(&choice.output_key)
+            };
+            let values = midi_cfg.values_for_slot(slot, &choice.protocol);
+            let assignments = midi_cfg.assignments_for_slot(slot, &choice.protocol);
+            let hash = format!(
+                "slot{slot}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                choice.protocol, choice.input_key, choice.output_key, pin, pout, values,
+                assignments, arc_assignments
+            );
+            desired.insert(
+                format!("slot{slot}"),
+                (
+                    choice.protocol.clone(),
+                    hash,
+                    values,
+                    assignments,
+                    pin,
+                    pout,
+                    Some(arc_assignments.clone()),
+                ),
+            );
+        }
+    }
+    if arc_cfg.enabled && !arc_cfg.device_key.is_empty() {
+        let key = format!("{}#arc", arc_cfg.device_key);
+        let pin = resolve(&arc_cfg.device_key);
+        let hash = format!(
+            "arc|{}|{:?}|{:?}",
+            arc_cfg.device_key, arc_cfg.options, arc_assignments
+        );
+        desired.insert(
+            key,
+            (
+                "RME_ARC_USB_MIDI".to_string(),
+                hash,
+                arc_cfg.options.clone(),
+                BTreeMap::new(),
+                pin.clone(),
+                pin,
+                Some(arc_assignments.clone()),
+            ),
+        );
+    }
+    desired
+}
+
 fn resolve_port(key: &str, unit_card: &str) -> Option<crate::mackie::MidiPort> {
     resolve_in_devices(
         key,
@@ -1976,62 +2064,9 @@ pub fn spawn(
             }
             // --- MIDI reconcile ---
             let unit_card = crate::settings::served_card_id(&backend).unwrap_or_default();
-            let mut desired: HashMap<String, (String, String, BTreeMap<String, ControllerValue>, BTreeMap<String, String>, Option<crate::mackie::MidiPort>, Option<crate::mackie::MidiPort>, Option<totalcontrol_core::program_keys::ProgramKeysConfig>)> =
-                HashMap::new();
-            if midi_cfg.enabled {
-                for (key, choice) in &midi_cfg.devices {
-                    // The RME ARC USB (card `ARC`) runs through the ARC
-                    // surface configuration below, never through a generic
-                    // controller instance. Skip a legacy stored choice.
-                    if key.split(':').next() == Some("ARC") {
-                        continue;
-                    }
-                    if !choice.input && !choice.output {
-                        continue;
-                    }
-                    // The ARC definition runs only through the ARC
-                    // surface configuration below, never as a generic
-                    // controller protocol.
-                    if choice.protocol.is_empty() || choice.protocol == "rme_arc_usb" {
-                        continue;
-                    }
-                    let pin = if choice.input { resolve_port(key, &unit_card) } else { None };
-                    let pout = if choice.output { resolve_port(key, &unit_card) } else { None };
-                    let hash = format!("{key}|{}|{:?}|{:?}|{:?}|{:?}", choice.protocol, choice.input, choice.output, midi_cfg.values.get(&choice.protocol).cloned().unwrap_or_default(), arc_assignments);
-                    desired.insert(
-                        key.clone(),
-                        (
-                            choice.protocol.clone(),
-                            hash,
-                            midi_cfg.values_for(&choice.protocol),
-                            midi_cfg.assignments_for(&choice.protocol),
-                            pin,
-                            pout,
-                            Some(arc_assignments.clone()),
-                        ),
-                    );
-                }
-            }
-            if arc_cfg.enabled && !arc_cfg.device_key.is_empty() {
-                let key = format!("{}#arc", arc_cfg.device_key);
-                let pin = resolve_port(&arc_cfg.device_key, &unit_card);
-                let hash = format!(
-                    "arc|{}|{:?}|{:?}",
-                    arc_cfg.device_key, arc_cfg.options, arc_assignments
-                );
-                desired.insert(
-                    key,
-                    (
-                        "RME_ARC_USB_MIDI".to_string(),
-                        hash,
-                        arc_cfg.options.clone(),
-                        BTreeMap::new(),
-                        pin.clone(),
-                        pin,
-                        Some(arc_assignments.clone()),
-                    ),
-                );
-            }
+            let desired = desired_midi_instances(&midi_cfg, &arc_cfg, &arc_assignments, &|key| {
+                resolve_port(key, &unit_card)
+            });
             // Stop removed/changed instances.
             midi_insts.retain(|key, inst| {
                 match desired.get(key) {
@@ -2154,6 +2189,74 @@ mod tests {
         assert_eq!(port("OtherCard:0"), Some(crate::mackie::MidiPort { card: 5, device: 0 }));
         assert_eq!(port("device:3"), None);
         assert_eq!(port("device:x"), None);
+    }
+
+    #[test]
+    fn desired_midi_instances_run_device_slots_only() {
+        use crate::host_settings::SlotChoice;
+        let page = |input: &str, output: &str, protocol: &str| SlotChoice {
+            in_use: true,
+            input_key: input.into(),
+            output_key: output.into(),
+            protocol: protocol.into(),
+        };
+        let mut midi_cfg = ControllerSettings { enabled: true, ..Default::default() };
+        midi_cfg.slots = vec![
+            page("device:0", "device:0", "mackie_control"),
+            page("HostCard:0", "HostCard:0", "mackie_control"),
+            page("device:1", "HostCard:0", "mackie_control"),
+            page("device:2", "device:2", "rme_arc_usb"),
+        ];
+        midi_cfg
+            .values
+            .entry(ControllerSettings::slot_scope(0, "mackie_control"))
+            .or_default()
+            .insert("full_lcd".into(), ControllerValue::Bool(true));
+        let arc_cfg = ArcCfg {
+            enabled: true,
+            device_key: "ArcCard:0".into(),
+            options: BTreeMap::new(),
+        };
+        let resolve = |key: &str| {
+            let ord: u32 = key.rsplit(':').next().and_then(|s| s.parse().ok()).unwrap_or(9);
+            Some(crate::mackie::MidiPort { card: 1, device: ord })
+        };
+        let desired = desired_midi_instances(
+            &midi_cfg,
+            &arc_cfg,
+            &totalcontrol_core::program_keys::ProgramKeysConfig::default(),
+            &resolve,
+        );
+        // Slot 0 runs with both ports device-resolved and its
+        // slot-scoped values.
+        let slot0 = desired.get("slot0").expect("device slot runs in TCS");
+        assert_eq!(slot0.4, Some(crate::mackie::MidiPort { card: 1, device: 0 }));
+        assert_eq!(slot0.5, Some(crate::mackie::MidiPort { card: 1, device: 0 }));
+        assert_eq!(slot0.2.get("full_lcd"), Some(&ControllerValue::Bool(true)));
+        // Slot 1 is host-domain: TCS never opens it.
+        assert!(!desired.contains_key("slot1"));
+        // Slot 2 runs input-only: its output key is a host port.
+        let slot2 = desired.get("slot2").expect("device input slot runs in TCS");
+        assert_eq!(slot2.4, Some(crate::mackie::MidiPort { card: 1, device: 1 }));
+        assert_eq!(slot2.5, None);
+        // Slot 3 names the ARC definition: never a generic instance.
+        assert!(!desired.contains_key("slot3"));
+        // The ARC USB surface keeps its synthetic instance.
+        let arc = desired.get("ArcCard:0#arc").expect("ARC synthetic instance");
+        assert_eq!(arc.0, "RME_ARC_USB_MIDI");
+        assert_eq!(arc.4, arc.5);
+
+        // The master MIDI enable off runs no slots (ARC unchanged).
+        let mut off = midi_cfg;
+        off.enabled = false;
+        let desired = desired_midi_instances(
+            &off,
+            &arc_cfg,
+            &totalcontrol_core::program_keys::ProgramKeysConfig::default(),
+            &resolve,
+        );
+        assert!(!desired.contains_key("slot0"));
+        assert!(desired.contains_key("ArcCard:0#arc"));
     }
 
     #[test]

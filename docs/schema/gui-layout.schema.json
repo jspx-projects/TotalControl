@@ -28,7 +28,7 @@
         "strip_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 350.0,
+          "default": 360.0,
           "description": "Full card height. Must hold every row."
         },
         "strip_gap": {
@@ -100,7 +100,7 @@
         "button_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 19.0,
+          "default": 20.0,
           "description": "Mute/solo button height."
         },
         "readout_h": {
@@ -112,7 +112,7 @@
         "middle_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 200.0,
+          "default": 210.0,
           "description": "Middle area height, shared by the VU, the channel fader and the FX fader."
         },
         "db_x": {
@@ -516,7 +516,7 @@
         "header_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 18.2,
+          "default": 20.0,
           "description": "Height of the header row (the enable and hamburger buttons)."
         },
         "ham_w": {
@@ -528,7 +528,7 @@
         "section_row_h": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 17.0,
+          "default": 20.0,
           "description": "Height of a one-line section row (the EQ type row, the Dynamics compressor/expander heading row)."
         },
         "plot_top_gap": {

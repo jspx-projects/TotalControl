@@ -2995,6 +2995,10 @@ impl Fireface {
         let right = 18 + self.playbacks[other].id;
         self.record_routing(left, pair, ll.max(rl));
         self.record_routing(right, pair, lr.max(rr));
+        // Playback phase negates the source's cells (host-side sign).
+        let sl = self.playback_phase_sign(base);
+        let sr = self.playback_phase_sign(other);
+        let (ll, lr, rl, rr) = (ll * sl, lr * sr, rl * sl, rr * sr);
         self.uc_write_matrix(pair * 2, left, ll)?;
         self.uc_write_matrix(pair * 2, right, lr)?;
         self.uc_write_matrix(pair * 2 + 1, left, rl)?;
@@ -3057,6 +3061,7 @@ impl Fireface {
         let (left, right) = pan_split(volume, pan);
         let gain = if dev % 2 == 0 { left } else { right };
         self.record_routing(18 + dev, pair, gain);
+        let gain = gain * self.playback_phase_sign(idx);
         // `pair` is the display column; the raw UC block order is the same.
         self.uc_write_matrix(block, 18 + dev, gain)?;
         Ok(())
@@ -3460,6 +3465,10 @@ impl Fireface {
             self.playbacks[base].width,
             self.playbacks[base].ms_proc,
         );
+        // Playback phase negates the source's cells (host-side sign).
+        let sl = self.playback_phase_sign(base);
+        let sr = self.playback_phase_sign(other);
+        let (ll, lr, rl, rr) = (ll * sl, lr * sr, rl * sl, rr * sr);
         self.ucx_write_matrix(dsp as u8, Source::Playback(dev_l), ll as f64)?;
         self.ucx_write_matrix(dsp as u8, Source::Playback(dev_r), lr as f64)?;
         self.ucx_write_matrix(dsp as u8 + 1, Source::Playback(dev_l), rl as f64)?;
@@ -3485,6 +3494,8 @@ impl Fireface {
         let (l, r) = pan_split_equal_power(volume, pan);
         let l = l * self.dest_trim(ChannelId::Playback(idx), pair * 2);
         let r = r * self.dest_trim(ChannelId::Playback(idx), pair * 2 + 1);
+        let sign = self.playback_phase_sign(idx);
+        let (l, r) = (l * sign, r * sign);
         let source = Source::Playback(dev);
         self.ucx_write_matrix(dsp as u8, source, l as f64)?;
         self.ucx_write_matrix((dsp + 1) as u8, source, r as f64)
@@ -5285,6 +5296,45 @@ impl Fireface {
                 self.write_playback_pair(base, pair)?;
             }
         } else if other < self.playbacks.len() {
+            for pair in 0..PAIRS {
+                self.write_playback_send(idx, pair)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The matrix sign of one playback source: -1 while its phase flag
+    /// is on.  Applied after the routing record, which keeps the
+    /// unsigned level for readouts.
+    fn playback_phase_sign(&self, idx: usize) -> f32 {
+        if self.playbacks.get(idx).is_some_and(|c| c.phase) {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Store one playback channel's phase flag and rewrite its sends
+    /// with the negated coefficients.  Each side is independent; a
+    /// linked pair rewrites the full 2x2 so the partner's row follows.
+    pub fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.playbacks.len() {
+            return Err(Error::InvalidChannel(format!("playback {idx}")));
+        }
+        self.playbacks[idx].phase = on;
+        // The FX send negates by the same flag; rewrite it so the
+        // change lands there too (the UC has no FX send to rewrite).
+        if !self.is_uc() {
+            let fx = self.playbacks[idx].fx_send_db;
+            self.set_channel_fx_send(ChannelId::Playback(idx), fx)?;
+        }
+        let base = idx & !1;
+        let other = base ^ 1;
+        if other < self.playbacks.len() && self.playback_linked(base / 2) {
+            for pair in 0..PAIRS {
+                self.write_playback_pair(base, pair)?;
+            }
+        } else {
             for pair in 0..PAIRS {
                 self.write_playback_send(idx, pair)?;
             }
@@ -7512,7 +7562,8 @@ impl Fireface {
                     }
                 } else if self.is_uc() {
                     let gain = self.cell_gain(channel, block).unwrap_or(0.0)
-                        * self.trim_gain(channel);
+                        * self.trim_gain(channel)
+                        * self.playback_phase_sign(idx);
                     let source = 18 + idx;
                     self.uc_write_matrix(block, source, gain)
                 } else {
@@ -7525,6 +7576,7 @@ impl Fireface {
                     } else {
                         self.cell_gain(channel, block).unwrap_or(0.0)
                             * self.dest_trim(channel, pair * 2 + side)
+                            * self.playback_phase_sign(idx)
                     };
                     self.ucx_write_matrix(block as u8, Source::Playback(dev), gain as f64)
                 }
@@ -8180,6 +8232,13 @@ impl RmeDevice for Fireface {
                     ),
                 };
                 let [ll, lr, rl, rr] = width_ms_coefficients(gl, gr, width, ms_proc);
+                let (ll, lr, rl, rr) = if matches!(channel, ChannelId::Playback(_)) {
+                    let sl = self.playback_phase_sign(base);
+                    let sr = self.playback_phase_sign(other);
+                    (ll * sl, lr * sr, rl * sl, rr * sr)
+                } else {
+                    (ll, lr, rl, rr)
+                };
                 let src = |idx: usize| match channel {
                     ChannelId::Input(_) => Source::Input(idx),
                     _ => Source::Playback(self.playbacks[idx].id),
@@ -8204,6 +8263,13 @@ impl RmeDevice for Fireface {
                 ),
             };
             let [ll, lr, rl, rr] = width_ms_coefficients(gl, gr, width, ms_proc);
+            let (ll, lr, rl, rr) = if matches!(channel, ChannelId::Playback(_)) {
+                let sl = self.playback_phase_sign(base);
+                let sr = self.playback_phase_sign(other);
+                (ll * sl, lr * sr, rl * sl, rr * sr)
+            } else {
+                (ll, lr, rl, rr)
+            };
             let src = |idx: usize| Self::matrix_source_index(match channel {
                 ChannelId::Input(_) => ChannelId::Input(idx),
                 _ => ChannelId::Playback(idx),
@@ -8223,8 +8289,16 @@ impl RmeDevice for Fireface {
                     ))
                 }
             };
+            let gain = match channel {
+                ChannelId::Playback(i) => gain * self.playback_phase_sign(i),
+                _ => gain,
+            };
             return self.ucx_write_matrix(block as u8, source_kind, gain as f64);
         }
+        let gain = match channel {
+            ChannelId::Playback(i) => gain * self.playback_phase_sign(i),
+            _ => gain,
+        };
         self.uc_write_matrix(block, source, gain)
     }
 
@@ -9193,6 +9267,10 @@ impl RmeDevice for Fireface {
 
     fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         <Fireface>::set_playback_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_playback_phase(self, idx, on)
     }
 
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
@@ -16604,6 +16682,35 @@ mod tests {
         assert!(w.contains(&Write::Words(vec![(0x41E1, neg)])));
         // No +0x180 "copy": 0x4320 is ADAT 3/4's own cell.
         assert!(!w.contains(&Write::Words(vec![(0x4320, ms)])));
+    }
+
+    #[test]
+    fn ucx_playback_phase_negates_only_the_addressed_source() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.playbacks[0].volumes[0] = 0.5;
+        dev.playbacks[1].volumes[0] = 0.5;
+        dev.playbacks[0].width = 0.5;
+        writes.lock().unwrap().clear();
+        dev.set_playback_phase(0, true).unwrap();
+        assert!(dev.playbacks()[0].phase);
+        assert!(!dev.playbacks()[1].phase);
+        let w = written_words(&writes);
+        // Width 0.5 coefficients at 0.5 level: diag 0.375, cross 0.125.
+        let pos_d = ucx::matrix_gain(0.375);
+        let neg_d = ucx::matrix_gain(-0.375);
+        let pos_c = ucx::matrix_gain(0.125);
+        let neg_c = ucx::matrix_gain(-0.125);
+        // Left source cells (0x41A0 L->L, 0x41E0 L->R) are negated;
+        // the right source keeps its positive gains.
+        assert!(w.contains(&(0x41A0, neg_d)), "left source L cell negated");
+        assert!(w.contains(&(0x41E0, neg_c)), "left source R cell negated");
+        assert!(w.contains(&(0x41A1, pos_c)), "right source L cell kept");
+        assert!(w.contains(&(0x41E1, pos_d)), "right source R cell kept");
+        // Clearing the flag restores the positive coefficients.
+        writes.lock().unwrap().clear();
+        dev.set_playback_phase(0, false).unwrap();
+        let w = written_words(&writes);
+        assert!(w.contains(&(0x41A0, pos_d)), "left source restored positive");
     }
 
     #[test]
