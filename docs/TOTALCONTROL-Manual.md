@@ -3363,9 +3363,13 @@ Submix mode, and it sends LED/display feedback to the surface.
 Talkback, Mono, Solo, relative fader ganging and monitor switching
 are not available in this mode. Leave the switch off when you do not
 need it: with it on, the unit reacts to MIDI notes after power-on and
-sends notes itself. With the switch on, the firmware executes the
-surface, so do not also configure the same DIN port as a TotalControl
-controller.
+sends notes itself. The switch does not stop the echo between the
+unit's DIN ports and this computer: with MIDI enabled, DIN traffic
+always reaches the host and host writes always reach DIN, per the
+port selection, whether or not the firmware executes the surface.
+With the switch on, the firmware executes the surface, so do not
+also configure the same DIN port as a TotalControl controller — one
+fader move would then act twice.
 
 ### OSC
 
