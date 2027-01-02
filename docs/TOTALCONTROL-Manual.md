@@ -3280,7 +3280,9 @@ served unit. On some models a first-time unit starts with the Prog and
 A–F rows set to no function. On the current generation of one model
 family those rows start in Toggle mode instead. Stored assignments are
 never rewritten by a seed rule. The command lists contain only the commands the served unit
-supports. `SysEx only` is shown greyed; SysEx mode is not supported.
+supports. `SysEx only` keeps the ARC session in packed SysEx mode: the
+session never falls back to the note format. Use it with a unit whose
+firmware is set to communicate only via SysEx.
 
 The `Usage of PC connected ARC USB` listbox decides when the PC-connected
 ARC USB is read: `Always` (read it all the time), `Ignore PC connected ARC

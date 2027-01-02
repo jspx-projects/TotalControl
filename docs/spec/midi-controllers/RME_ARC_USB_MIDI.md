@@ -14,7 +14,7 @@ mixer through whichever device backend is open.
 | USB declaration | verified against the vendor manual |
 | Key, footswitch, encoder and LED wire values | verified against the vendor command list and a capture-based public implementation |
 | Host model | implemented in the controller engine (note and packed modes); live-unit verification open (§12) |
-| SysEx mode | documented by the vendor; message format open (§12); not implemented |
+| SysEx mode | host Session of §11 served by packed SysEx reports; SysEx only option implemented |
 | Live unit verification | open (§12) |
 
 ## Contents
@@ -41,9 +41,10 @@ mixer through whichever device backend is open.
 | footswitch | Note On/Off, channel 1 | The external switch input on the 1/4" jack. |
 | encoder | Control Change 16, channel 1 | The single rotary control. |
 | LED | Note On, channel 1 | Host feedback for a key. |
-| note mode | firmware default | Keys and LEDs use notes; the encoder uses CC. |
-| packed mode | host-selected (`0x13` SysEx selector) | One 3-byte message carries the full key state and an encoder delta. |
+| note mode | host-selected (`0x12` SysEx selector) | One 3-byte ring report carries the full key state and an encoder delta. |
+| packed mode | host-selected (`0x13` SysEx selector) | One 8-byte SysEx report carries the full key state and an encoder delta. |
 | SysEx mode | firmware 7 option | The device communicates only through SysEx. |
+| SysEx only | host option | The host session never falls back from packed mode to note mode. |
 | snapshot | mixer slot | A stored mixer state in TCS-state. |
 | encoder target | model selection | The output whose volume the encoder changes. |
 
@@ -59,8 +60,8 @@ host to device.
 | Rawmidi device | index 0, node `/dev/snd/midiC<card>D0` |
 | Streams | input and output on the same device |
 | Kernel driver | `snd-usb-audio`, class driver |
-| Handshake | none in note mode |
-| Idle traffic | none |
+| Handshake | none |
+| Idle traffic | none while the session is healthy; the session poll (§11) sends only on open and on timeout |
 
 The unit is a USB 1.1 device operating as a UAC 1 class device. Linux's class
 driver creates the rawmidi device on the unit's own card. No hwdep node and no
@@ -127,8 +128,10 @@ setting of §8.
 | LED state owner | host |
 | LED memory | the unit keeps the state until the host writes a new one |
 | Initial sync | the host writes all defined LEDs after connect |
-| Updates | the host writes only LEDs whose state changed |
+| Updates | the host writes the packed LED message (§11) when input arrived since the last send, or while a packed session is open and the shown mask changed |
+| No-function linger | a key assigned no function keeps its LED for 20 refresh ticks after the derived mask drops it |
 | Disconnect | the host clears its cached state |
+| Blink | the host sends no blink pattern; the packed LED message carries on and off states only |
 
 The three lower keys light dim before the first host LED write: Talkback on bus
 power, Speaker B when USB communication works, Dim when a host application has
@@ -164,10 +167,10 @@ under the protocol id and the control id
 
 | Event | Host action |
 |---|---|
-| Controller selected and enabled | open the port, send the full LED sync |
+| Controller selected and enabled | open the port, open the session (§11), send the full LED sync |
 | Port missing | mark the controller unavailable; keep the selection |
 | Port busy | mark the port "in use by another program" |
-| Input ends | close the controller, clear pressed keys, clear the LED cache |
+| Input ends | send the session close sequence (§11), close the controller, clear pressed keys, clear the LED cache |
 | Reopen | full LED sync |
 
 The controller runs while the audio device runs and survives a device switch.
@@ -251,8 +254,8 @@ unshifted law applies (§12).
 | `none` | never |
 | An unavailable action | never |
 
-Blink is reserved for a pending state. The `snapshot_blink_store` option of §8
-uses it while a snapshot store is pending.
+The host sends no blink pattern. The packed LED message carries on and
+off states only (§11).
 
 ### 7.6 Multiple units
 
@@ -329,10 +332,9 @@ map file carries their defaults; TCS settings carry the user's values.
 |---|---|---|---|---|
 | `led_feedback` | Light key LEDs | checkbox | on | The host drives the 15 key LEDs from the model. When off, the unit keeps its start-up dim state. |
 | `enable_diag_leds` | Startup indicator | checkbox | off | The Dim key lights as a host-connected indicator during the first LED write. |
-| `snapshot_blink_store` | Blink the snapshot key being stored | checkbox | off | The snapshot key blinks while a store is pending. |
 | `default_keys` | Restore the printed key layout | button | — | Reset the key map to §6. |
 
-`enable_diag_leds` and `snapshot_blink_store` require `led_feedback`.
+`enable_diag_leds` requires `led_feedback`.
 
 ### 8.2 Encoder
 
@@ -373,7 +375,6 @@ Each row writes its value to TCS settings under the definition id
 | `encoder_follows_selection` | off |
 | `led_feedback` | on |
 | `enable_diag_leds` | off |
-| `snapshot_blink_store` | off |
 | `default_keys` | button, no stored value |
 | `background_disable` | off |
 
@@ -413,27 +414,72 @@ the search order are in
 | Port | the device MIDI ports | the unit's own class card |
 | Options | protocol, LCD, names, levels, mapping | LEDs, encoder, talkback, key reset |
 
-## 11. Packed mode
+## 11. Host session
 
-Packed mode is selected by the host SysEx `F0 00 20 0D 70 13 F7`.
-Note mode is selected by the same opener with byte `0x12`; the
-reference opener tries packed mode first and falls back to note mode.
-TotalControl never sends either selector.
-The unit therefore stays in note mode under TotalControl.
-A unit left in packed mode by another host is still decoded.
+The host runs one session per unit; the opener takes the first
+matching unit and never opens a second one (§7.6).
+A poll runs at about 10 ms cadence (`≈10 ms` ticks).
+The poll sends only on open and on timeout.
+
+### 11.1 Selectors
+
+| Frame | Meaning |
+|---|---|
+| `F0 00 20 0D 70 13 F7` | open packed mode |
+| `F0 00 20 0D 70 12 F7` | open note mode |
+| `F0 00 20 0D 70 11 F7` | close the session mode |
+
+The close sequence is the all-off short message `A7 00 00` followed
+by the close frame. The host sends it on every timeout restart and
+when the executor stops.
+
+### 11.2 Session law
+
+| State | Law |
+|---|---|
+| Open | The opener tries packed mode first: selector `0x13`, unless a fallback was requested and the recently-active hold expired, then selector `0x12`. Opening clears the fallback request. |
+| Packed proof | A valid packed report (§11.3) proves packed mode and restarts the idle counter. |
+| Packed timeout | 10 idle polls without proof, or 120 idle polls with proof. On timeout the host sends the close sequence, requests the note fallback when no proof ever arrived, and the next poll reopens. |
+| Note input | Every drained note-mode report (§11.4) restarts the idle counter and marks the LED sender dirty. |
+| Note timeout | 100 idle polls. On timeout the host sends the close sequence; the next poll reopens with a fresh packed attempt. |
+| SysEx only | The option pins the recently-active hold at 100 polls: the opener always selects packed mode, the packed proof window is 120 polls, and a note session entered before the option was set is closed at once and reopened packed. The `0x12` fallback is unreachable while the option is on. |
+| Suspended | While the host reports itself suspended, both idle timeouts stop. The hold still counts down. |
+
+A unit left in packed mode by another host answers the packed
+opener with packed reports and stays packed.
+
+### 11.3 Packed reports
+
+Device to host, one SysEx message `F0 00 20 0D 70 50 <b5> <b6> <b7> F7`:
+
+| Byte | Bits | Meaning |
+|---|---|---|
+| b5 | 0..6 | keys 1-7 state |
+| b6 | 0..6 | keys 8-14 state |
+| b7 | 0..3 | signed 4-bit encoder delta (-8..+7) |
+| b7 | 4 | key 15 down |
+| b7 | 5 | footswitch line, active low: clear means down |
+
+### 11.4 Note-mode ring reports
 
 Device to host, one 3-byte message:
 
 | Byte | Bits | Meaning |
 |---|---|---|
-| 0 | `101 F K15 s2 s1 s0` | F = footswitch down; K15 = key 15 down; s = signed 3-bit encoder delta (-4..+3) |
+| 0 | `101 F K15 s2 s1 s0` | K15 = key 15 down; s = signed 3-bit encoder delta (-4..+3); F is the footswitch line, active low: clear means down |
 | 1 | 0..6 | keys 8-14 state |
 | 2 | 0..6 | keys 1-7 state |
 
-The host diffs the full key state against the previous message.
-Edges produce the same press/release events as note mode.
-The encoder delta produces the same step events as CC 16.
-Host to device, LEDs:
+The status byte ranges over `0xA0`–`0xBF`.
+The host diffs the full key state against the previous report.
+Edges produce the same press/release events in both modes.
+The encoder delta produces encoder step events.
+Before any selector is sent, a unit at power-on reports keys as
+notes and the encoder as CC 16 (§3, §4); the host decodes those too.
+
+### 11.5 LED sender
+
+Host to device, LEDs, in both input modes:
 
 | Byte | Meaning |
 |---|---|
@@ -441,14 +487,18 @@ Host to device, LEDs:
 | 1 | keys 8-14 LED bits |
 | 2 | keys 1-7 LED bits |
 
-The packed LED message is sent only when the LED mask changes.
-SysEx mode input is not decoded by TotalControl.
-The vendor direction is native (packed) mode, not SysEx mode.
+The sender emits the packed LED message when input arrived since
+the last send, or while a packed session is open and the shown mask
+changed. A key assigned no function keeps its LED for 20 refresh
+ticks after the derived mask drops it (§5).
+The vendor direction is native (packed) mode, not SysEx mode; a
+firmware-7 SysEx-only unit is served by the same packed reports
+under the SysEx only option.
 
 ## 12. Open items
 
 | Status | Item |
 |---|---|
-| open | SysEx-only session selection: the reference option (the host counterpart of the firmware-7 SysEx-only unit mode) forces packed mode — selector `0x13` always, the `0x12` fallback unreachable, packed-proof timeout 120 polls. TotalControl sends no selector and keeps the option disabled |
-| open | Encoder Shift swap: the reference swaps the step law while the host Shift key is held (§7.4). TotalControl surfaces carry no Shift signal |
-| open | Blink output: the reference sends no blink pattern. Whether the unit renders a note-mode LED velocity as blink needs a unit capture |
+| open | Encoder Shift swap: the reference swaps the step law while the host keyboard Shift key is held (§7.4), read in the reference host process. TotalControl surfaces carry no Shift signal and the TCS process has no keyboard device; the implementation path is a GUI-forwarded modifier state |
+| open | Host suspend source: the session suspend latch stops both timeouts (§11.2). The reference sets it from the OS suspend notification. The TCS executor reports no suspension |
+| open | Live-unit session verification: packed proof arrival, the packed-to-note fallback, the note timeout reopen and the active-low footswitch line (§11) need a unit capture |

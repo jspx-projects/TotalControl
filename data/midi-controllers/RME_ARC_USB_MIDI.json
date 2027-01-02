@@ -125,16 +125,6 @@
       "maps_to": "enable_diag_leds"
     },
     {
-      "key": "snapshot_blink_store",
-      "label": "Blink storing key",
-      "form": "checkbox",
-      "group": "keys",
-      "break": true,
-      "default": false,
-      "requires": "led_feedback",
-      "maps_to": "snapshot_blink_store"
-    },
-    {
       "key": "default_keys",
       "label": "Restore printed keys",
       "form": "button",

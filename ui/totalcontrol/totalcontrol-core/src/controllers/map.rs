@@ -76,7 +76,6 @@ pub const BEHAVIOURS: &[&str] = &[
     "encoder_follows_selection",
     "recall_double_press",
     "enable_diag_leds",
-    "snapshot_blink_store",
 ];
 
 /// The feedback state vocabulary (§4.9.2).

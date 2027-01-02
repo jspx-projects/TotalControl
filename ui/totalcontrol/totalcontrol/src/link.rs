@@ -3312,7 +3312,8 @@ mod tests {
             3,
             serde_json::json!({ "sys_ex_only": true }),
         );
-        assert!(!sysex.ok, "disabled sys_ex_only write refused");
+        assert!(sysex.ok, "sys_ex_only write ok: {:?}", sysex.errors);
+        assert_eq!(sysex.data.as_ref().unwrap()["sys_ex_only"], true);
 
         let menu_write = ask(
             &client,

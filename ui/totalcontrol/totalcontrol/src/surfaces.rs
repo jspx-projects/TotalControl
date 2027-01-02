@@ -1546,6 +1546,10 @@ fn midi_instance_loop(
     }
     let stereo_to_mono = map.behaviour_on(&values, "stereo_to_mono");
     let slot_bit = slot_bit_for_key(&key);
+    // The ARC USB session runs only here (the synthetic instance);
+    // the poll drives its selector and timeouts at ~10 ms cadence.
+    let is_arc = map.id == "rme_arc_usb";
+    let mut last_arc_poll = std::time::Instant::now() - Duration::from_millis(10);
     let mut state = InstanceState::default();
     let mut last_snapshot_current = snapshot_current_of(&backend);
     let mut surf = SurfaceState::default();
@@ -1565,10 +1569,29 @@ fn midi_instance_loop(
             Ok(c) => c,
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if is_arc && state.arc_session.is_started() {
+                    send_bytes(
+                        &mut output,
+                        &crate::controllers::engine::arc_close_bytes(),
+                        &log,
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 publish_surface_window(&backend, &key, false, false, false, None);
                 return;
             }
         };
+        if is_arc && last_arc_poll.elapsed() >= Duration::from_millis(10) {
+            last_arc_poll = std::time::Instant::now();
+            let sys_ex_only = arc_config.as_ref().is_some_and(|c| c.sys_ex_only);
+            match state.arc_session.poll(sys_ex_only) {
+                crate::controllers::engine::ArcAction::Open(bytes)
+                | crate::controllers::engine::ArcAction::Restart(bytes) => {
+                    send_bytes(&mut output, &bytes, &log);
+                }
+                crate::controllers::engine::ArcAction::None => {}
+            }
+        }
         let mut messages: Vec<crate::surface_msg::Message> = Vec::new();
         let mut nav_changed = false;
         if !chunk.is_empty() {
@@ -1591,16 +1614,20 @@ fn midi_instance_loop(
                     state.feedback = Default::default();
                 }
                 if let crate::mackie::MidiEvent::SysEx(data) = &ev {
-                    match crate::controllers::engine::sysex(&map, &mut state, data) {
-                        crate::controllers::engine::SysexOutcome::Reply(bytes) => {
-                            send_bytes(&mut output, &bytes, &log);
+                    // Packed ARC reports are input, not handshake:
+                    // they fall through to decode below.
+                    if !crate::controllers::engine::is_arc_packed_report(&map, data) {
+                        match crate::controllers::engine::sysex(&map, &mut state, data) {
+                            crate::controllers::engine::SysexOutcome::Reply(bytes) => {
+                                send_bytes(&mut output, &bytes, &log);
+                            }
+                            crate::controllers::engine::SysexOutcome::Online => {
+                                state.feedback = Default::default();
+                            }
+                            crate::controllers::engine::SysexOutcome::Ignored => {}
                         }
-                        crate::controllers::engine::SysexOutcome::Online => {
-                            state.feedback = Default::default();
-                        }
-                        crate::controllers::engine::SysexOutcome::Ignored => {}
+                        continue;
                     }
-                    continue;
                 }
                 let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
                 let out_strips = row_strips(&scene, RBus::Output, stereo_to_mono, &masks, &hidden, slot_bit);
@@ -1642,6 +1669,14 @@ fn midi_instance_loop(
             if loopback {
                 log::warn!("MIDI instance {key}: loopback detected, stopping");
                 log.push("Loopback detected — instance stopped".into());
+                if is_arc && state.arc_session.is_started() {
+                    send_bytes(
+                        &mut output,
+                        &crate::controllers::engine::arc_close_bytes(),
+                        &log,
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 publish_surface_window(&backend, &key, false, false, false, None);
                 return;
             }
@@ -1654,6 +1689,24 @@ fn midi_instance_loop(
                 );
             }
         }
+        // VPOT detents flush once per poll as one pan write of the
+        // extreme candidate per strip.
+        if state.vpot_cache.iter().any(|&c| c != 0) {
+            let (scene, _w, _s, model, _version) = project_scene(&backend);
+            let (masks, hidden) = visibility_snapshot(&backend);
+            let window = window_for(&scene, &state.nav, stereo_to_mono, &masks, &hidden, slot_bit);
+            let msgs: Vec<crate::surface_msg::Message> =
+                crate::controllers::engine::flush_vpot_cache(&mut state, &window)
+                    .into_iter()
+                    .map(crate::surface_msg::Message::from)
+                    .collect();
+            if !msgs.is_empty() {
+                apply_translated(
+                    &backend, &remote, OriginTag::Midi, &engine, &scene, &model,
+                    msgs, &mut surf, state.nav.submix,
+                );
+            }
+        }
         // The snapshot LED follows recalls and edits issued outside
         // this instance too: read the currency every tick and let a
         // change trigger the same refresh as a navigation change.
@@ -1661,7 +1714,12 @@ fn midi_instance_loop(
         let snapshot_changed = snapshot_current != last_snapshot_current;
         last_snapshot_current = snapshot_current;
         // Feedback refresh on navigation change or new messages.
-        if nav_changed || !chunk.is_empty() || snapshot_changed {
+        // A lingering ARC LED (none-assigned key counter) also ticks
+        // the refresh so its 20-tick decay runs at the poll cadence.
+        if nav_changed
+            || !chunk.is_empty()
+            || snapshot_changed
+            || (is_arc && state.arc_led_counters.iter().any(|&c| c > 0)) {
             let (scene, words, _seq, _model, _version) = project_scene(&backend);
             let (mi, mp, mo) = meter_levels(&scene, &words);
             let _ = (mi, mp, mo);
@@ -1732,6 +1790,14 @@ fn midi_instance_loop(
                 send_bytes(&mut output, &out, &log);
             }
         }
+    }
+    if is_arc && state.arc_session.is_started() {
+        send_bytes(
+            &mut output,
+            &crate::controllers::engine::arc_close_bytes(),
+            &log,
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
     publish_surface_window(&backend, &key, false, false, false, None);
 }

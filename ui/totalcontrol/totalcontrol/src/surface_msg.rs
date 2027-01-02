@@ -650,7 +650,7 @@ pub fn translate(
                         EncoderStep::Table => 0.5,
                     };
                     let cur = input.gain.unwrap_or(0) as i32;
-                    let next = (cur + (steps as f32 * step_db).round() as i32)
+                    let next = (cur + (*steps as f32 * step_db).round() as i32)
                         .clamp(0, u32::MAX as i32) as u32;
                     let _ = rec.set_gain(idx, next);
                 }

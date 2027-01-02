@@ -14231,21 +14231,25 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 notify_controllers(state);
             }
             if let crate::mackie::MidiEvent::SysEx(data) = &ev {
-                match crate::controllers::engine::sysex(
-                    &map,
-                    &mut state.controller_instances[inst].state,
-                    data,
-                ) {
-                    crate::controllers::engine::SysexOutcome::Reply(bytes) => {
-                        controller_send(state, inst, bytes);
+                // Packed ARC reports are input, not handshake: they
+                // fall through to decode below.
+                if !crate::controllers::engine::is_arc_packed_report(&map, data) {
+                    match crate::controllers::engine::sysex(
+                        &map,
+                        &mut state.controller_instances[inst].state,
+                        data,
+                    ) {
+                        crate::controllers::engine::SysexOutcome::Reply(bytes) => {
+                            controller_send(state, inst, bytes);
+                        }
+                        crate::controllers::engine::SysexOutcome::Online => {
+                            state.controller_instances[inst].state.feedback = Default::default();
+                            notify_controllers(state);
+                        }
+                        crate::controllers::engine::SysexOutcome::Ignored => {}
                     }
-                    crate::controllers::engine::SysexOutcome::Online => {
-                        state.controller_instances[inst].state.feedback = Default::default();
-                        notify_controllers(state);
-                    }
-                    crate::controllers::engine::SysexOutcome::Ignored => {}
+                    continue;
                 }
-                continue;
             }
             let window = controller_window_for(state, inst);
             let out_window = {
@@ -14611,6 +14615,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             if hz > 0.0 {
                                 meter_interval = Duration::from_millis((1000.0 / hz) as u64);
                             }
+                        }
+                    }
+                    // VPOT detents flush once per poll as one pan
+                    // write of the extreme candidate per strip.
+                    if state.controller_instances[inst]
+                        .state
+                        .vpot_cache
+                        .iter()
+                        .any(|&c| c != 0)
+                    {
+                        let window = controller_window_for(state, inst);
+                        let msgs = crate::controllers::engine::flush_vpot_cache(
+                            &mut state.controller_instances[inst].state,
+                            &window,
+                        );
+                        for m in msgs {
+                            let _ = update(state, Message::from(m));
                         }
                     }
                     if now >= state.controller_instances[inst].meter_due {
@@ -34776,10 +34797,12 @@ mod tests {
         let mut rx = controller_up(&mut state);
         let _ = update(&mut state, Message::Mute(ChannelId::Input(0), true));
         let bytes = drain_bytes(&mut rx);
-        // Fader 1 pitch bend and the mute 1 LED (note 0x10, velocity 127).
+        // Fader 1 pitch bend and the mute 1 LED. The strip is muted
+        // while the main-mute source is off, so it flashes (note 0x10,
+        // velocity 1).
         assert!(bytes.windows(3).any(|w| w[0] == 0xe0), "{bytes:02x?}");
         assert!(
-            bytes.windows(3).any(|w| w == [0x90, 0x10, 0x7f]),
+            bytes.windows(3).any(|w| w == [0x90, 0x10, 0x01]),
             "{bytes:02x?}"
         );
     }

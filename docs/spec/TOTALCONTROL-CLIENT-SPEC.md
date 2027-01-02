@@ -789,10 +789,10 @@ Sections and settings of both tabs:
 | `arc_usb` | (none) | Default Encoder Function | `listbox`, `label_above`, `span_label_stack` | `choices` derived below. Two `action_buttons` side controls: All Off sets every PC-bank row to the no-function command. Default sets every PC-bank row to its default. The section carries no title. The setting label above the listbox says it. |
 | `arc_usb` | Usage of PC connected ARC USB | (none) | `listbox`, `span_label_stack` | No caption in front of the listbox. Choices: Always, Ignore PC connected ARC USB, Disable when device is offline. One `action_checkbox` side control beside it: SysEx only. |
 
-`SysEx only` is greyed.
-SysEx mode is not implemented.
-TCS refuses writes of `sys_ex_only`.
-The stored value stays false.
+`SysEx only` is a writable checkbox.
+TCS stores writes of `sys_ex_only` with the `arc` page values.
+The ARC USB session forces packed mode while it is on
+([`../midi-controllers/RME_ARC_USB_MIDI.md`](../midi-controllers/RME_ARC_USB_MIDI.md) §11.2).
 
 The usage setting gates the PC-connected ARC USB of the owning process.
 `Always` processes it unconditionally. `Ignore PC connected ARC USB` never

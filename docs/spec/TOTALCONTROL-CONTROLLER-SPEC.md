@@ -467,7 +467,6 @@ rejects a `maps_to` value outside it.
 | `encoder_follows_selection` | the encoder changes the selected output |
 | `recall_double_press` | a second recall press restores the pre-Dim volume |
 | `enable_diag_leds` | the startup indicator on the first LED write |
-| `snapshot_blink_store` | blink the snapshot key while a store is pending |
 
 A behaviour that is specific to one protocol is listed as such in that
 protocol's document.

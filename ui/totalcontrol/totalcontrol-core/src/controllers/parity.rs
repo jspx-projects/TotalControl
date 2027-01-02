@@ -111,8 +111,11 @@ fn assert_parity(map: &ControllerMap, cfg: &MackieConfig, nav: &MackieNav, ev: &
     for cev in &events {
         generic.extend(engine::dispatch(map, &mut state, &ctx, cev));
     }
-
-    let legacy_msgs = legacy.unwrap_or_default();
+    // VPOT detents land in the signed-max cache on both paths; one
+    // flush per poll writes them.
+    let mut legacy_msgs = legacy.unwrap_or_default();
+    legacy_msgs.extend(mackie::flush_vpot_pan(&mut legacy_nav, &window()));
+    generic.extend(engine::flush_vpot_cache(&mut state, &window()));
     assert_eq!(
         format!("{legacy_msgs:?}"),
         format!("{generic:?}"),
@@ -359,12 +362,14 @@ fn meters_match_the_mackie_encoder() {
 
     assert_eq!(sorted(&legacy_out), sorted(&generic_out));
 
+    // The meter window rotates two strips per call: the next call
+    // sends the next pair, on both paths identically.
     let mut legacy_again = Vec::new();
     mackie::refresh_meters(&ctx.levels, &ctx.over, &mut legacy_surface, &mut legacy_again);
     let mut generic_again = Vec::new();
     engine::refresh_meters(&map, &mut state, &ctx, &mut generic_again);
-    assert!(legacy_again.is_empty());
-    assert!(generic_again.is_empty());
+    assert_eq!(sorted(&legacy_again), sorted(&generic_again));
+    assert!(!legacy_again.is_empty());
 }
 
 #[test]
@@ -502,16 +507,29 @@ fn the_arc_encoder_decodes_sign_and_magnitude() {
 fn the_arc_packed_mode_decodes_keys_and_encoder() {
     let map = arc_map();
     let mut state = InstanceState::default();
+    // Drive the session into note mode first (packed attempt times
+    // out, fallback opens note): only then do 0xB_ ring reports
+    // decode as packed state rather than Control Change.
+    let _ = state.arc_session.poll(false);
+    for _ in 0..10 {
+        let _ = state.arc_session.poll(false);
+    }
+    let _ = state.arc_session.poll(false);
+    let _ = state.arc_session.poll(false);
+    assert_eq!(state.arc_session.mode(), Some(engine::ArcMode::Note));
     // Parser: one packed message is one PolyAftertouch event.
     let mut parser = mackie::MidiParser::default();
     let mut parsed = None;
-    for b in [0xa3u8, 0x02, 0x01] {
+    for b in [0xb3u8, 0x02, 0x01] {
         if let Some(ev) = parser.feed(b) {
             parsed = Some(ev);
         }
     }
     let ev = parsed.expect("packed message parses");
     // Key 1 (val bit 0) and key 9 (note byte bit 1) pressed, encoder +3.
+    // Status bit 4 is the footswitch line and is active low: idle
+    // messages carry it set (0xB_), a press clears it — the reference
+    // repack inverts it into the packed key word.
     let events = engine::decode(&map, &mut state, &ev);
     assert_eq!(events.len(), 3, "{events:?}");
     assert!(matches!(events[0], ControlEvent::Press { .. }));
@@ -522,16 +540,18 @@ fn the_arc_packed_mode_decodes_keys_and_encoder() {
     }
     assert!(state.arc_packed_mode);
     // Baseline: both keys release, no encoder delta.
-    let ev = MidiEvent::PolyAftertouch { status: 0xa0, note: 0, val: 0 };
+    let ev = MidiEvent::PolyAftertouch { status: 0xb0, note: 0, val: 0 };
     let events = engine::decode(&map, &mut state, &ev);
     assert_eq!(events.len(), 2, "{events:?}");
     assert!(matches!(events[0], ControlEvent::Release { .. }));
     assert!(matches!(events[1], ControlEvent::Release { .. }));
-    // Footswitch down is status bit 4 (0xB_); key 15 is bit 3.
-    let ev = MidiEvent::PolyAftertouch { status: 0xbb, note: 0, val: 0 };
+    // Footswitch down clears status bit 4; key 15 is bit 3.
+    let ev = MidiEvent::PolyAftertouch { status: 0xa8, note: 0, val: 0 };
     let events = engine::decode(&map, &mut state, &ev);
-    assert_eq!(events.len(), 3, "{events:?}");
-    let ev = MidiEvent::PolyAftertouch { status: 0xa4, note: 0, val: 0 };
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(events[0], ControlEvent::Press { .. }));
+    assert!(matches!(events[1], ControlEvent::Press { .. }));
+    let ev = MidiEvent::PolyAftertouch { status: 0xb4, note: 0, val: 0 };
     let events = engine::decode(&map, &mut state, &ev);
     // Releases plus encoder -4 (s = 4 -> -4).
     assert_eq!(events.len(), 3, "{events:?}");
@@ -560,6 +580,137 @@ fn the_arc_packed_mode_lights_leds_as_one_packed_message() {
     let mut out = Vec::new();
     engine::refresh(&map, &mut state, &ctx, &mut out);
     assert!(out.is_empty());
+}
+
+#[test]
+fn the_arc_packed_sysex_report_decodes_keys_and_encoder() {
+    let map = arc_map();
+    let mut state = InstanceState::default();
+    // F0 00 20 0D 70 50 <b5> <b6> <b7> F7: key 1 (b5 bit 0) and key 15
+    // (b7 bit 4) down, footswitch line released (b7 bit 5 set),
+    // encoder delta -1 (low nibble 0xF as signed 4-bit).
+    let data = vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x50, 0x01, 0x00, 0x3f, 0xf7];
+    assert!(engine::is_arc_packed_report(&map, &data));
+    let ev = MidiEvent::SysEx(data);
+    let events = engine::decode(&map, &mut state, &ev);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(matches!(events[0], ControlEvent::Press { .. }));
+    assert!(matches!(events[1], ControlEvent::Press { .. }));
+    match &events[2] {
+        ControlEvent::Value { decoded: engine::Decoded::Steps(-1), .. } => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(state.arc_session.led_dirty());
+}
+
+#[test]
+fn the_arc_session_tries_packed_then_falls_back_to_note() {
+    let mut session = engine::ArcSession::new();
+    // First poll opens packed.
+    let action = session.poll(false);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x13, 0xf7])
+    );
+    assert_eq!(session.mode(), Some(engine::ArcMode::Packed));
+    // Ten polls without packed proof: the eleventh restarts with the
+    // close sequence and arms the note fallback.
+    for _ in 0..10 {
+        assert_eq!(session.poll(false), engine::ArcAction::None);
+    }
+    assert_eq!(
+        session.poll(false),
+        engine::ArcAction::Restart(engine::arc_close_bytes())
+    );
+    // The next poll opens note mode.
+    let action = session.poll(false);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x12, 0xf7])
+    );
+    assert_eq!(session.mode(), Some(engine::ArcMode::Note));
+    // Note input restarts the idle counter; 100 idle polls restart
+    // into a fresh packed attempt (fallback was consumed).
+    session.note_input();
+    for _ in 0..100 {
+        assert_eq!(session.poll(false), engine::ArcAction::None);
+    }
+    assert_eq!(
+        session.poll(false),
+        engine::ArcAction::Restart(engine::arc_close_bytes())
+    );
+    let action = session.poll(false);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x13, 0xf7])
+    );
+}
+
+#[test]
+fn the_arc_session_sys_ex_only_never_falls_back() {
+    let mut session = engine::ArcSession::new();
+    assert!(matches!(session.poll(true), engine::ArcAction::Open(_)));
+    assert_eq!(session.mode(), Some(engine::ArcMode::Packed));
+    // The proof window is 120 polls with the option on.
+    for _ in 0..120 {
+        assert_eq!(session.poll(true), engine::ArcAction::None);
+    }
+    assert_eq!(
+        session.poll(true),
+        engine::ArcAction::Restart(engine::arc_close_bytes())
+    );
+    // Reopen stays packed even though no proof ever arrived.
+    let action = session.poll(true);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x13, 0xf7])
+    );
+    // A note session entered before the option was set is torn down.
+    let mut session = engine::ArcSession::new();
+    let _ = session.poll(false);
+    for _ in 0..10 {
+        let _ = session.poll(false);
+    }
+    let _ = session.poll(false);
+    let _ = session.poll(false);
+    assert_eq!(session.mode(), Some(engine::ArcMode::Note));
+    // Turning the option on tears the note session down at once and
+    // the next poll opens packed.
+    assert_eq!(
+        session.poll(true),
+        engine::ArcAction::Restart(engine::arc_close_bytes())
+    );
+    let action = session.poll(true);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x13, 0xf7])
+    );
+    assert_eq!(session.mode(), Some(engine::ArcMode::Packed));
+}
+
+#[test]
+fn the_arc_session_packed_proof_extends_the_window() {
+    let mut session = engine::ArcSession::new();
+    let _ = session.poll(false);
+    session.note_packed_report();
+    for _ in 0..120 {
+        assert_eq!(session.poll(false), engine::ArcAction::None);
+    }
+    assert_eq!(
+        session.poll(false),
+        engine::ArcAction::Restart(engine::arc_close_bytes())
+    );
+    // Proof was seen, so the reopen stays packed.
+    let action = session.poll(false);
+    assert_eq!(
+        action,
+        engine::ArcAction::Open(vec![0xf0, 0x00, 0x20, 0x0d, 0x70, 0x13, 0xf7])
+    );
+    // Suspension stops the timeout.
+    session.set_suspended(true);
+    for _ in 0..200 {
+        assert_eq!(session.poll(false), engine::ArcAction::None);
+    }
 }
 
 fn arc_map() -> ControllerMap {

@@ -753,7 +753,7 @@ Offline assignments store in TCS and restore on the next serve.
 The tab renders from the `arc` settings page's menu definition
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
 Element look and grey-out follow §16.11.
-The `SysEx only` checkbox is greyed.
+The `SysEx only` checkbox is writable.
 The `ARC USB Settings` tab carries `Enable ARC` and `Device key` above its assignment columns.
 `Enable ARC` is the switch of the host-USB ARC surface.
 `Device key` names the ARC device for that surface.

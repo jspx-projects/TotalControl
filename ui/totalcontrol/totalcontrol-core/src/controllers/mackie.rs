@@ -394,6 +394,9 @@ pub struct MackieNav {
     pub parser: MidiParser,
     /// SEL buttons held, for the SEL+DYN trim combination.
     pub sel_held: [bool; STRIPS],
+    /// Pending VPOT detents per strip, in pan units: a signed-max
+    /// cache flushed once per poll as a single pan write.
+    pub vpot_cache: [i16; STRIPS],
 }
 
 impl Default for MackieNav {
@@ -407,6 +410,7 @@ impl Default for MackieNav {
             serial: [0; 7],
             parser: MidiParser::default(),
             sel_held: [false; STRIPS],
+            vpot_cache: [0; STRIPS],
         }
     }
 }
@@ -745,20 +749,44 @@ fn parse_cc(
     if ch == 0 && (CC_VPOT..CC_VPOT + STRIPS as u8).contains(&cc) {
         // Relative turn: the low nibble is the magnitude, bit 6 the
         // direction; five pan units per count. Higher bits are ignored.
+        // Detents accumulate in a signed-max cache — clockwise raises
+        // it, counter-clockwise lowers it — and one flush per poll
+        // writes the extreme candidate, not the sum.
         let mag = i16::from(val & 0x0f) * 5;
-        let delta = if val & 0x40 != 0 { -mag } else { mag };
-        if delta == 0 {
+        let cand = if val & 0x40 != 0 { -mag } else { mag };
+        let strip = (cc - CC_VPOT) as usize;
+        if window[strip].is_none() {
             return Some(Vec::new());
         }
-        let strip = (cc - CC_VPOT) as usize;
-        let cid = window[strip]?;
+        if val & 0x40 != 0 {
+            if cand < nav.vpot_cache[strip] {
+                nav.vpot_cache[strip] = cand;
+            }
+        } else if cand > nav.vpot_cache[strip] {
+            nav.vpot_cache[strip] = cand;
+        }
+        return Some(Vec::new());
+    }
+    None
+}
+
+/// Flush the pending VPOT detents: one pan nudge per strip holding a
+/// candidate, cache cleared. The caller runs this once per poll.
+pub fn flush_vpot_pan(nav: &mut MackieNav, window: &Window) -> Vec<Message> {
+    let mut msgs = Vec::new();
+    for (strip, slot) in nav.vpot_cache.iter_mut().enumerate() {
+        let cand = std::mem::take(slot);
+        if cand == 0 {
+            continue;
+        }
+        let Some(cid) = window[strip] else { continue };
         let out = match cid {
             ChannelId::Output(i) => i,
             _ => nav.submix,
         };
-        return Some(vec![Message::MackiePanNudge(cid, out, delta)]);
+        msgs.push(Message::MackiePanNudge(cid, out, cand));
     }
-    None
+    msgs
 }
 
 // ---- SysEx: handshake and LCD ------------------------------------------
@@ -933,34 +961,29 @@ pub fn vpot_ring(strip: usize, pan: i8) -> [u8; 3] {
     control_change(0, CC_VPOT_RING + strip as u8, ring_value(pan))
 }
 
-/// Meter level in dB to the Mackie channel-pressure nibble.
+/// Meter level in dB to the meter nibble, by the reference host's
+/// band law: above −1 dB is 13, −18..−1 dB scales to 7..12, −48..−18 dB
+/// scales to 1..6 (with the boundary bands), and at or below −65 dB
+/// the result is 0, which sends no message at all.
 pub fn meter_nibble(db: f32) -> u8 {
-    if db >= 0.0 {
-        0x0d
-    } else if db >= -2.0 {
-        0x0b
-    } else if db >= -4.0 {
-        0x0a
-    } else if db >= -6.0 {
-        0x09
-    } else if db >= -8.0 {
-        0x08
-    } else if db >= -10.0 {
-        0x07
-    } else if db >= -14.0 {
-        0x06
-    } else if db >= -20.0 {
-        0x05
-    } else if db >= -30.0 {
-        0x04
-    } else if db >= -40.0 {
-        0x03
-    } else if db >= -50.0 {
-        0x02
-    } else if db >= -60.0 {
-        0x01
+    fn band(x: f32) -> i32 {
+        (if x <= 0.0 { x - 0.5 } else { x + 0.5 }) as i32
+    }
+    let nib = if db > -1.0 {
+        13
+    } else if db > -18.0 {
+        band((db + 1.5) * 0.3333333) + 12
+    } else if db > -48.0 {
+        band((db + 21.0) * 0.16666666) + 6
+    } else if db > -65.0 {
+        1
     } else {
-        0x00
+        return 0;
+    };
+    if nib < 1 {
+        0
+    } else {
+        nib.min(13) as u8
     }
 }
 
@@ -1022,6 +1045,12 @@ pub struct MackieSurface {
     pub rings: [u8; STRIPS],
     pub lcd: [u8; LCD_ROW * 2],
     pub meters: [u8; STRIPS],
+    /// Next meter strip of the rotating two-per-call window.
+    pub meter_window: usize,
+    /// Whether the assignment CC block was sent since the last reset.
+    pub assignment_sent: bool,
+    /// The row index last reported by assignment CC `0x49`.
+    pub assignment_row: Option<u8>,
 }
 
 impl Default for MackieSurface {
@@ -1032,6 +1061,9 @@ impl Default for MackieSurface {
             rings: [u8::MAX; STRIPS],
             lcd: [u8::MAX; LCD_ROW * 2],
             meters: [u8::MAX; STRIPS],
+            meter_window: 0,
+            assignment_sent: false,
+            assignment_row: None,
         }
     }
 }
@@ -1047,12 +1079,15 @@ fn pad7(s: &str) -> [u8; LCD_STRIP] {
 /// Encode the changed feedback into `out`.  Emits nothing when the
 /// surface already shows everything.
 pub fn refresh(input: &FeedbackInput, surface: &mut MackieSurface, out: &mut Vec<u8>) {
-    let mut led = |note: u8, on: bool, out: &mut Vec<u8>| {
-        let vel = if on { 127 } else { 0 };
+    let mut led_vel = |note: u8, vel: u8, surface: &mut MackieSurface, out: &mut Vec<u8>| {
         if surface.leds[note as usize] != vel {
             surface.leds[note as usize] = vel;
             out.extend_from_slice(&note_on(0, note, vel));
         }
+    };
+    let mut led = |note: u8, on: bool, surface: &mut MackieSurface, out: &mut Vec<u8>| {
+        let vel = if on { 127 } else { 0 };
+        led_vel(note, vel, surface, out);
     };
     for (i, strip) in input.strips.iter().enumerate() {
         let v = (strip.fader.clamp(0.0, 1.0) * 16383.0).round() as u16;
@@ -1060,10 +1095,26 @@ pub fn refresh(input: &FeedbackInput, surface: &mut MackieSurface, out: &mut Vec
             surface.faders[i] = v;
             out.extend_from_slice(&pitch_bend(i as u8, v));
         }
-        led(NOTE_MUTE + i as u8, strip.mute, out);
-        led(NOTE_SOLO + i as u8, strip.solo, out);
-        led(NOTE_SELECT + i as u8, strip.select, out);
-        led(NOTE_REC + i as u8, strip.rec, out);
+        // Mute and solo flash (velocity 1) while the matching main
+        // source is off; a set main source holds them steady at 127.
+        let mute_vel = if !strip.mute {
+            0
+        } else if input.master_mute {
+            127
+        } else {
+            1
+        };
+        led_vel(NOTE_MUTE + i as u8, mute_vel, surface, out);
+        let solo_vel = if !strip.solo {
+            0
+        } else if input.master_solo {
+            127
+        } else {
+            1
+        };
+        led_vel(NOTE_SOLO + i as u8, solo_vel, surface, out);
+        led(NOTE_SELECT + i as u8, strip.select, surface, out);
+        led(NOTE_REC + i as u8, strip.rec, surface, out);
         let ring = vpot_ring(i, strip.pan);
         if surface.rings[i] != ring[2] {
             surface.rings[i] = ring[2];
@@ -1075,14 +1126,35 @@ pub fn refresh(input: &FeedbackInput, surface: &mut MackieSurface, out: &mut Vec
         surface.faders[STRIPS] = master;
         out.extend_from_slice(&pitch_bend(8, master));
     }
-    led(NOTE_STOP, input.dim, out);
-    led(NOTE_PLAY, input.talkback, out);
-    led(NOTE_ASSIGN_PAN, input.mono, out);
-    led(NOTE_FLIP, input.speaker_b, out);
-    led(NOTE_ASSIGN_EQ, input.master_mute, out);
-    led(NOTE_ASSIGN_PLUGIN, input.master_solo, out);
-    led(NOTE_ASSIGN_INSTRUMENT, input.trim, out);
-    led(NOTE_RUDE_SOLO, input.rude_solo, out);
+    led(NOTE_STOP, input.dim, surface, out);
+    led(NOTE_PLAY, input.talkback, surface, out);
+    led(NOTE_ASSIGN_PAN, input.mono, surface, out);
+    led(NOTE_FLIP, input.speaker_b, surface, out);
+    led(NOTE_ASSIGN_EQ, input.master_mute, surface, out);
+    led(NOTE_ASSIGN_PLUGIN, input.master_solo, surface, out);
+    led(NOTE_ASSIGN_INSTRUMENT, input.trim, surface, out);
+    led(NOTE_RUDE_SOLO, input.rude_solo, surface, out);
+
+    // Assignment reporting in the full-LCD layout: the nine CC `0x3a`
+    // values once per reset, then CC `0x49` with `0x31 + row` whenever
+    // the row changes.
+    if input.full_lcd {
+        if !surface.assignment_sent {
+            surface.assignment_sent = true;
+            for v in 0x40..=0x48u8 {
+                out.extend_from_slice(&control_change(0, 0x3a, v));
+            }
+        }
+        let row = match input.row_name {
+            "Play" => 1u8,
+            "Out" => 2,
+            _ => 0,
+        };
+        if surface.assignment_row != Some(row) {
+            surface.assignment_row = Some(row);
+            out.extend_from_slice(&control_change(0, 0x49, 0x31 + row));
+        }
+    }
 
     // LCD: full layout is eight 7-character names over eight values.
     let mut lcd = [b' '; LCD_ROW * 2];
@@ -1119,24 +1191,28 @@ pub fn refresh(input: &FeedbackInput, surface: &mut MackieSurface, out: &mut Vec
     }
 }
 
-/// Meter feedback for the eight strips: channel pressure, one per strip.
-/// `levels` are dB; `over` sets the overload flag.  Only changed nibbles
-/// are emitted.
+/// Meter feedback: two strips per call on a window rotating +2 mod 8,
+/// each as `[0xD0, nibble, strip]`.  A strip at or below −65 dB sends
+/// nothing; an overload forces the top nibble.  `levels` are dB.
 pub fn refresh_meters(
     levels: &[f32; STRIPS],
     over: &[bool; STRIPS],
     surface: &mut MackieSurface,
     out: &mut Vec<u8>,
 ) {
-    for i in 0..STRIPS {
-        let mut nib = meter_nibble(levels[i]);
-        if over[i] {
-            nib = 0x0e;
+    surface.meter_window = (surface.meter_window + 2) % STRIPS;
+    let start = surface.meter_window;
+    for i in [start, start + 1] {
+        if i >= STRIPS {
+            continue;
         }
-        if surface.meters[i] != nib {
-            surface.meters[i] = nib;
-            out.extend_from_slice(&channel_pressure(0, (i as u8) << 4 | nib));
+        let db = if over[i] { 6.0 } else { levels[i] };
+        let nib = meter_nibble(db);
+        surface.meters[i] = nib;
+        if nib == 0 {
+            continue;
         }
+        out.extend_from_slice(&[0xd0, nib, i as u8]);
     }
 }
 
@@ -1408,15 +1484,29 @@ mod tests {
     #[test]
     fn vpot_turn_is_a_relative_pan_nudge() {
         let mut nav = MackieNav::default();
+        let win = window();
+        // Detents cache; nothing is written until the flush.
         let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 1 }, &mut nav).unwrap();
+        assert!(msgs.is_empty());
+        let msgs = flush_vpot_pan(&mut nav, &win);
         assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 5)));
-        let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 65 }, &mut nav).unwrap();
+        let _ = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 65 }, &mut nav).unwrap();
+        let msgs = flush_vpot_pan(&mut nav, &win);
         assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, -5)));
         // Only the low nibble counts: 0x11 turns like 0x01, 0x7f is −75.
-        let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x11 }, &mut nav).unwrap();
+        let _ = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x11 }, &mut nav).unwrap();
+        let msgs = flush_vpot_pan(&mut nav, &win);
         assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 5)));
-        let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x7f }, &mut nav).unwrap();
+        let _ = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x7f }, &mut nav).unwrap();
+        let msgs = flush_vpot_pan(&mut nav, &win);
         assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, -75)));
+        // Two detents in one poll window flush once, at the extreme
+        // candidate, not the sum.
+        let _ = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 1 }, &mut nav).unwrap();
+        let _ = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 3 }, &mut nav).unwrap();
+        let msgs = flush_vpot_pan(&mut nav, &win);
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 15)));
     }
 
     #[test]
@@ -1545,8 +1635,13 @@ mod tests {
     fn meter_nibble_follows_the_mackie_scale() {
         assert_eq!(meter_nibble(1.0), 0x0d);
         assert_eq!(meter_nibble(0.0), 0x0d);
-        assert_eq!(meter_nibble(-3.0), 0x0a);
-        assert_eq!(meter_nibble(-12.0), 0x06);
+        assert_eq!(meter_nibble(-3.0), 11);
+        assert_eq!(meter_nibble(-10.0), 9);
+        assert_eq!(meter_nibble(-20.0), 6);
+        assert_eq!(meter_nibble(-36.0), 4);
+        assert_eq!(meter_nibble(-50.0), 1);
+        assert_eq!(meter_nibble(-64.0), 1);
+        assert_eq!(meter_nibble(-65.0), 0);
         assert_eq!(meter_nibble(-70.0), 0x00);
     }
 
