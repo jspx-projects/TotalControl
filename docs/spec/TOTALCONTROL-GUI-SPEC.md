@@ -390,7 +390,8 @@ least amount that keeps it inside, and it scrolls only when the list
 alone is taller than the area that can paint it. A menu's left edge
 stands at its button's left edge, expanding right at full width;
 only when that would carry it past the window's right edge do the
-right edges align and it expands left instead. Dialog body text uses
+right edges align and it expands left instead. The strip-bottom
+submix selector's anchor is its triangle's right edge (§8.1). Dialog body text uses
 the same font setting. Settings use standard controls:
 independent switches are checkboxes, mutually exclusive choices are radio
 buttons, and buttons are reserved for actions.
@@ -3076,10 +3077,15 @@ selector appears in the Matrix header. There is no submix selector in the top
 bar in any view: the selected submix is chosen on the hardware output strips
 themselves, from each strip's routing field at its foot. The routing
 field is the strip-bottom selector: its face is the strip toggle
-button showing the selected bus, lit while open, and it opens the
-central menu card (§1.1) above the button with the current bus
-selected. Selecting an entry closes the card and applies the
-selection; a press anywhere else closes it without applying.
+button showing the selected bus, lit while open, with a downward
+triangle at the button's right edge. It opens the central menu
+card (§1.1) above the button with the current bus selected. The
+card's left edge aligns with the triangle's right edge and the
+card opens to the right over the neighbouring strips; at the
+host's visible right bound the placement law flips it to the
+button's right edge instead (§1.1). Selecting an entry closes the
+card and applies the selection; a press anywhere else closes it
+without applying.
 
 | Mode | What a channel's fader edits | Submix selection |
 |---|---|---|

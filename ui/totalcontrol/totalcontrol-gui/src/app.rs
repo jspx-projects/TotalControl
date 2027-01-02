@@ -20355,8 +20355,10 @@ fn preset_menu_overlay_layer<'a>(
     let gap = theme::SPACE_TIGHT * font_scale;
     let sub_w = cards.sub.as_ref().map(|(_, w, _, _)| *w);
     let placement = crate::widgets::menu::place_cards(
-        ham_x,
-        ham_x + state.layout.slideouts.ham_w * scale,
+        crate::widgets::menu::MenuAnchor::span(
+            ham_x,
+            ham_x + state.layout.slideouts.ham_w * scale,
+        ),
         cards.main_outer_w,
         sub_w,
         gap,
@@ -29256,8 +29258,10 @@ fn dynamics_popover(
     // expanding right, flipping inside the panel's right edge.
     let placement = cards.as_ref().map(|cards| {
         crate::widgets::menu::place_cards(
-            (width - pad - so.ham_w * scale).max(0.0),
-            (width - pad).max(0.0),
+            crate::widgets::menu::MenuAnchor::span(
+                (width - pad - so.ham_w * scale).max(0.0),
+                (width - pad).max(0.0),
+            ),
             cards.main_outer_w,
             cards.sub.as_ref().map(|(_, w, _, _)| *w),
             gap,
@@ -30476,8 +30480,10 @@ fn eq_popover(
     // the panel's right edge.
     let placement = cards.as_ref().map(|cards| {
         crate::widgets::menu::place_cards(
-            (width - pad - so.ham_w * scale).max(0.0),
-            (width - pad).max(0.0),
+            crate::widgets::menu::MenuAnchor::span(
+                (width - pad - so.ham_w * scale).max(0.0),
+                (width - pad).max(0.0),
+            ),
             cards.main_outer_w,
             cards.sub.as_ref().map(|(_, w, _, _)| *w),
             menu_gap,
@@ -30682,9 +30688,11 @@ fn mixer_row_block<'a>(
                 + (slots.submix_centre - state.layout.geometry.submix_h / 2.0) * scale;
             let top = (button_top - theme::SPACE_TIGHT * scale - card_h).max(0.0);
             let scroll_x = state.row_scroll[row.index()].x;
+            // The card opens at the selector triangle's right edge
+            // over the neighbouring strips (§8.1); the strip owns
+            // that anchor, this host passes only the strip's span.
             let placement = crate::widgets::menu::place_cards(
-                left_x - scroll_x,
-                right_x - scroll_x,
+                strip::submix_menu_anchor(left_x - scroll_x, right_x - left_x, scale),
                 card_w,
                 None,
                 0.0,
@@ -32896,9 +32904,12 @@ fn mixer_view(
                 // Gaps placed so far (`item_count - 1`, spacing is between
                 // items) plus the content accumulated up to and including this
                 // strip is exactly its right edge on screen; the left edge
-                // is its own strip width back from there (the item may
-                // also carry an open slideout panel after the strip).
-                let right = input_width + (input_item_count - 1) as f32 * strip_gap;
+                // is its own strip width back from there. The accumulated
+                // width also carries any open slideout panel after the
+                // strip, so back it out: the anchor span is the strip's
+                // own span, whose right edge carries the selector triangle.
+                let right = input_width + (input_item_count - 1) as f32 * strip_gap
+                    - (item_width - strip_only_w);
                 input_open_x = Some((cid, right - strip_only_w, right));
             }
         }
@@ -32983,7 +32994,10 @@ fn mixer_view(
             pb_width += item_width;
             pb_item_count += 1;
             if state.submix_menu == Some(cid) {
-                let right = pb_width + (pb_item_count - 1) as f32 * strip_gap;
+                // The strip's own right edge (see the input row):
+                // back out any slideout panel after the strip.
+                let right = pb_width + (pb_item_count - 1) as f32 * strip_gap
+                    - (item_width - strip_only_w);
                 pb_open_x = Some((cid, right - strip_only_w, right));
             }
         }
@@ -33733,8 +33747,10 @@ fn quick_block<'a>(
                     // one overlay layer carries the catcher and the
                     // cards; the block's allocation never changes.
                     let placement = crate::widgets::menu::place_cards(
-                        ham_left,
-                        ham_left + state.layout.slideouts.ham_w * big_scale,
+                        crate::widgets::menu::MenuAnchor::span(
+                            ham_left,
+                            ham_left + state.layout.slideouts.ham_w * big_scale,
+                        ),
                         cards.main_outer_w,
                         cards.sub.as_ref().map(|(_, w, _, _)| *w),
                         menu_gap,
@@ -33765,8 +33781,7 @@ fn quick_block<'a>(
                 let top =
                     (button_top - theme::SPACE_TIGHT * big_scale - card_h).max(0.0);
                 let placement = crate::widgets::menu::place_cards(
-                    0.0,
-                    strip_w,
+                    strip::submix_menu_anchor(0.0, strip_w, big_scale),
                     card_w,
                     None,
                     0.0,
@@ -33794,8 +33809,7 @@ fn quick_block<'a>(
                 let top =
                     (button_top - theme::SPACE_TIGHT * big_scale - card_h).max(0.0);
                 let placement = crate::widgets::menu::place_cards(
-                    0.0,
-                    strip_w,
+                    strip::submix_menu_anchor(0.0, strip_w, big_scale),
                     card_w,
                     None,
                     0.0,
