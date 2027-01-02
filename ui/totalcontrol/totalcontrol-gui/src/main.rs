@@ -248,6 +248,11 @@ fn main() -> iced::Result {
             state.start_settings_audio = start_device_panel;
             state.tray_active = tray_active;
             state.window_hidden = start_hidden;
+            // The boot window state is the shown state: persist it,
+            // so the tray checkbox mirrors the window from the first
+            // frame (a visible boot checks it, a minimized boot
+            // unchecks it).
+            app::persist_show_gui(!start_hidden);
             if start_hidden {
                 return (state, iced::Task::none());
             }

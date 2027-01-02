@@ -14908,6 +14908,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     save_current_workspace(state);
                     state.window_hidden = true;
                 } else {
+                    // Quitting on close is still a window close: the
+                    // window is not shown, and the preference says so.
+                    persist_show_gui(false);
                     let saved = update(state, Message::SaveNow);
                     release_engine(state);
                     stop_surround_bridge(state);
@@ -14938,6 +14941,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // after a replug are this app's job (see `tray`).
                 return Task::batch([saved, hide_window(state)]);
             }
+            persist_show_gui(false);
             release_engine(state);
             stop_surround_bridge(state);
             return Task::batch([saved, iced::exit()]);
@@ -19683,7 +19687,7 @@ fn close_hides_window(state: &TotalControl) -> bool {
 /// Persist the window's visibility as the tray Show-GUI preference:
 /// the tray checkbox mirrors the window, and the supervisor's next
 /// spawn obeys it.
-fn persist_show_gui(show: bool) {
+pub(crate) fn persist_show_gui(show: bool) {
     if let Err(error) = totalcontrol_core::tray_config::save_show_gui(show) {
         log::warn!("cannot save the GUI preference: {error}");
     }
