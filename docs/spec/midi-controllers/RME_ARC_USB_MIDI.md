@@ -42,7 +42,7 @@ mixer through whichever device backend is open.
 | encoder | Control Change 16, channel 1 | The single rotary control. |
 | LED | Note On, channel 1 | Host feedback for a key. |
 | note mode | firmware default | Keys and LEDs use notes; the encoder uses CC. |
-| packed mode | host-selected (`0x12` SysEx selector) | One 3-byte message carries the full key state and an encoder delta. |
+| packed mode | host-selected (`0x13` SysEx selector) | One 3-byte message carries the full key state and an encoder delta. |
 | SysEx mode | firmware 7 option | The device communicates only through SysEx. |
 | snapshot | mixer slot | A stored mixer state in TCS-state. |
 | encoder target | model selection | The output whose volume the encoder changes. |
@@ -223,7 +223,7 @@ settings table marks it, and the host ignores it when it arrives.
 |---|---|
 | Target | `main`, `phones1`–`phones4`, or `none` |
 | Step | `standard` or `fine` |
-| Standard step | the fader curve's 0.5 dB region above the coarse knee |
+| Standard step | 0.5 dB per step. The reference Default encoder function escalates 0.5/1.0/1.5/2.0/2.5/3.0 dB over consecutive steps (§12) |
 | Fine step | 0.1 dB |
 | Option `encoder_follows_selection` | the encoder changes the output selected in the mixer instead of the fixed target |
 
@@ -249,7 +249,8 @@ uses it while a snapshot store is pending.
 ### 7.6 Multiple units
 
 The wire format carries no unit identifier, so two units produce
-indistinguishable messages. The host drives one ARC and logs a second unit.
+indistinguishable messages. The host drives one ARC: the opener takes
+the first matching unit and never opens a second one.
 
 ### 7.7 Stored assignments
 
@@ -406,12 +407,10 @@ the search order are in
 
 ## 11. Packed mode
 
-Packed mode is selected by the host SysEx `F0 00 00 D2 70 12 F7`.
-TotalControl never sends the selector.
-The reference session opener sends the selector with the last-but-one
-byte `0x12` or `0x13` depending on an internal mode flag, and installs
-the packed receive callback only in the `0x12` arm; the `0x13` arm's
-consumer is an open item (§12).
+Packed mode is selected by the host SysEx `F0 00 20 0D 70 13 F7`.
+Note mode is selected by the same opener with byte `0x12`; the
+reference opener tries packed mode first and falls back to note mode.
+TotalControl never sends either selector.
 The unit therefore stays in note mode under TotalControl.
 A unit left in packed mode by another host is still decoded.
 
@@ -442,9 +441,6 @@ The vendor direction is native (packed) mode, not SysEx mode.
 
 | Status | Item |
 |---|---|
-| needs-capture | SysEx mode message format |
-| open | The `0x13` selector arm: which consumer receives input in that mode, and what sets the mode flag (§11) |
-| open | Second unit behaviour on one host |
-| open | Standard-step curve, calibrated against a unit |
-| open | Momentary talkback behaviour on a unit |
-| open | Blink output confirmed on a unit |
+| needs-capture | SysEx mode message format. The mode is a firmware option; the reference persists the choice and its dialog edits it, but no consumer of the flag exists in the reference binary |
+| open | Standard-step escalation: the reference Default encoder function escalates 0.5/1.0/1.5/2.0/2.5/3.0 dB over consecutive steps (§7.4); the counter law in the reference dispatch decides the implementation |
+| open | Blink output: the reference sends no blink pattern. Whether the unit renders a note-mode LED velocity as blink needs a unit capture |
