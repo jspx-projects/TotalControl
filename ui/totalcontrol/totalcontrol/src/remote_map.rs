@@ -109,10 +109,11 @@ static CHANNEL_FIELDS: &[ChannelField] = &[
     ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::OutputStripLevel, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::OutputStripBalance, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
-    // Leaf 0x31 is the remote-controls visibility mask (GUI-local
-    // presentation state). Trim is a TC host gain with no wire
-    // property. Neither has a served row: 0x31 is served on no
-    // family, and trim never travels as a Remote record.
+    // Leaf 0x31 is the remote-controls visibility mask. It is
+    // TCS-state (CONTROLLER-SPEC §9.1) but has no Remote-wire row:
+    // 0x31 is served on no family and an inbound set is dropped.
+    // Trim is a TC host gain with no wire property; neither
+    // travels as a Remote record.
 ];
 
 /// One channel Remote row.

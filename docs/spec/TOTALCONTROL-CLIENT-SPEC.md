@@ -420,7 +420,11 @@ Engine status carries:
 - the snapshot dirty flag: whether the current mixer differs from
   the current snapshot slot under the default recall scope;
 - the layout slot last recalled, 1-based; 0 when no layout has been
-  recalled this session.
+  recalled this session;
+- the published controller-visibility masks: one entry
+  `[block, channel, mask]` per channel that differs from the
+  all-visible default. The key is absent until the first publish,
+  so “never published” differs from “published empty”.
 
 An absent trim entry means trim 0. A client adopts the published
 trims as server state.
@@ -433,10 +437,14 @@ It adopts a served hide set only when the published layout slot
 matches its recorded slot.
 An empty-slot recall echoes its slot the same way.
 A foreign recall never adopts into another GUI.
-A tc-client GUI adopts the published flag unconditionally. The remote-controls visibility masks (leaf
-`0x31`) and the two snapshot load preferences are GUI-local
-presentation state: TCS stores neither, publishes neither, and a
-snapshot recall carries the preferences as parameters only.
+A tc-client GUI adopts the published flag unconditionally. A
+tc-client GUI adopts the published visibility masks
+unconditionally once the key is present. A GUI linked to TCS that
+has never published seeds TCS from its local masks exactly once;
+an empty local document publishes nothing. The two snapshot load
+preferences stay GUI-local presentation state: TCS stores neither,
+publishes neither, and a snapshot recall carries the preferences
+as parameters only.
 
 Rates are integer hertz.
 Quantum and period are integer frames.

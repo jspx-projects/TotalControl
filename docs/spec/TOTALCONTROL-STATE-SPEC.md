@@ -327,9 +327,14 @@ One channel field is host-only TCS state with no served record: the
 channel trim. TCS-state persists it as a typed channel field, and TC
 GUIs receive the non-zero trims on the link status plane
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §8).
-The remote-controls mask (leaf `0x0031`) is GUI config (§6): TCS has
-no field for it, never serves it, and drops an inbound set of the
-leaf. A layout slot member stores the channel's hide value only.
+The controller-visibility mask document is TCS-state in the same
+host document: one entry per channel that differs from the
+all-visible default, plus a published flag. The flag is set on the
+first publish only, so “never published” differs from “published
+empty”. A snapshot recall preserves the document. The document is
+never served as a Remote record, and an inbound Remote set of leaf
+`0x31` is consumed and dropped. A layout slot member stores the
+channel's hide value only.
 
 ## 6. GUI config
 
@@ -356,8 +361,9 @@ The GUI config restores the durable presentation state:
   controller pages — the USB MIDI ports and ARC USB of this GUI's own
   host, in every mode
   ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1, §10);
-- the per-channel controller-visibility masks (GUI-local in every
-  mode, including tc-client mode);
+- the standalone GUI's local controller-visibility mask document;
+  a linked GUI's copy is the one-time seed source for TCS-state
+  and is superseded by the published document (§5.5);
 - the assigned name-field colour of every channel;
 - the last file-dialog folder.
 
@@ -451,6 +457,10 @@ It never counts a USB card.
 `<card_id>:<i>` counts that card's ports only.
 The controller model is in
 [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md).
+The `visibility` settings page is the write path for the
+visibility-mask document (§5.5): a GUI publish replaces the
+document in TCS-state and bumps its generation for autosave. It is
+not a TCS-settings field.
 
 ### 7.2 Per unit
 
@@ -576,7 +586,8 @@ pitch are not scene state.
 | Default TCS-state on first run and invalid-state recovery | implemented |
 | One-owner stores: TCS settings, tray config (`keep_in_tray`) and GUI config (`.tcgui`); `host-settings.json` is not read | implemented |
 | Snapshot dirty flag: TCS computes it under the default recall scope and serves it on the engine-status plane | implemented |
-| Visibility mask (leaf `0x31`) and snapshot load preferences: GUI config only; TCS stores neither | implemented |
+| Visibility mask (leaf `0x31`): TCS-state document per unit, published by the editing GUI and adopted by every linked GUI; never served as a Remote record | implemented |
+| Snapshot load preferences: GUI config only; TCS stores neither | implemented |
 | Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
 | TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
 | OVR full-scale samples in TCS settings (store 1–15, the device-reportable range); the GUI holds a live copy fed by the `startup` page and selects 1–9 | implemented |

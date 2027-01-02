@@ -668,6 +668,14 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// the zero-based slot a preset-menu list highlights when it
     /// reopens. TCS-state, served on the status plane.
     preset_selected: std::collections::BTreeMap<(u8, u8, u8, usize), usize>,
+    /// Per-channel controller-visibility masks (block, channel) →
+    /// 10-bit mask, non-default entries only. TCS-state since the
+    /// Channel Layout dialog edits publish here and every executor
+    /// filters by slot bit (CONTROLLER-SPEC §9.1). `published`
+    /// distinguishes "never set by any GUI" from "cleared to the
+    /// all-visible default".
+    channel_visibility: std::collections::BTreeMap<(u8, usize), u16>,
+    channel_visibility_published: bool,
     /// The one-based layout slot last recalled, 0 when none this
     /// session.  Echoed on the status plane (`active_layout`) so a
     /// GUI adopts a recall's hide set only for the slot it asked for.
@@ -1507,6 +1515,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             snapshots: vec![None; 8],
             snapshot_current: 0,
             preset_selected: std::collections::BTreeMap::new(),
+            channel_visibility: std::collections::BTreeMap::new(),
+            channel_visibility_published: false,
             layout_current: 0,
             snapshot_dirty_cache: std::sync::Mutex::new(None),
             load_rec_play_with_snapshot: false,
@@ -1852,6 +1862,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             })
             .collect();
+        let channel_visibility = self
+            .channel_visibility
+            .iter()
+            .map(|(&(block, channel), &mask)| crate::live_state::VisibilityDocument {
+                block,
+                channel,
+                mask,
+            })
+            .collect();
         let opaque = self
             .extra
             .iter()
@@ -1885,6 +1904,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5,
             presets,
             preset_selected,
+            channel_visibility,
+            channel_visibility_published: self.channel_visibility_published,
             opaque,
             runtime: RuntimeDocument {
                 ext_in_on: self.ext_in.0,
@@ -5729,6 +5750,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // snapshot content (the same class as the trim below): a
         // recall keeps the current picks.
         host.preset_selected = current.preset_selected;
+        // The visibility masks are live TCS-state too, beside the
+        // picks: a snapshot recall carries no mask (the leaf-0x31
+        // law), so the current document survives the load.
+        host.channel_visibility = current.channel_visibility;
+        host.channel_visibility_published = current.channel_visibility_published;
         // A snapshot carries mixer values only (Remote spec §4.12.4):
         // the layout fields and the host-only channel trim (which has
         // no snapshot leaf) are not snapshot content.  Preserve the
@@ -9703,6 +9729,64 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
     }
 
+    fn channel_visibility(&self) -> Option<Vec<(u8, usize, u16)>> {
+        self.channel_visibility_published.then(|| {
+            self.channel_visibility
+                .iter()
+                .map(|(&(block, channel), &mask)| (block, channel, mask))
+                .collect()
+        })
+    }
+
+    fn set_channel_visibility(&mut self, entries: &[(u8, usize, u16)]) {
+        // Bits 8 and 9 carry no column and stay set; an entry at
+        // the all-visible default stores nothing.
+        let next: std::collections::BTreeMap<(u8, usize), u16> = entries
+            .iter()
+            .filter(|&&(block, _, _)| block <= 2)
+            .map(|&(block, channel, mask)| {
+                ((block, channel), (mask & 0x03ff) | 0x0300)
+            })
+            .filter(|&(_, mask)| {
+                mask != totalcontrol_core::controllers::strip_filter::VISIBILITY_DEFAULT
+            })
+            .collect();
+        if next != self.channel_visibility || !self.channel_visibility_published {
+            self.channel_visibility = next;
+            self.channel_visibility_published = true;
+            self.generation += 1;
+        }
+    }
+
+    fn main_hidden_channels(&self) -> Vec<ChannelId> {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let mut hidden = Vec::new();
+        let is_hidden = |id: Option<crate::mixer_model::ChannelId>| {
+            id.and_then(|id| self.state.channels.get(&id))
+                .and_then(|c| c.fields.get(&FieldId::HideState))
+                .is_some_and(|f| value_number(f).round() == 1.0)
+        };
+        for index in 0..self.device.inputs().len() {
+            let id = mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index);
+            if is_hidden(id) {
+                hidden.push(ChannelId::Input(index));
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            let id = mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index);
+            if is_hidden(id) {
+                hidden.push(ChannelId::Playback(index));
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            let id = mixer_projection::output_id(self.device.as_device(), profile, index);
+            if is_hidden(id) {
+                hidden.push(ChannelId::Output(index));
+            }
+        }
+        hidden
+    }
+
     fn set_snapshot_recall_flags(
         &mut self,
         load_rec_play_with_snapshot: bool,
@@ -10817,6 +10901,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 )
             })
             .collect();
+        self.channel_visibility = host
+            .channel_visibility
+            .iter()
+            .map(|entry| ((entry.block, entry.channel), entry.mask))
+            .collect();
+        self.channel_visibility_published = host.channel_visibility_published;
 
         // Apply the saved link state first.  The link law's precondition is
         // the device's current link, which the model cache may not hold after
@@ -10884,8 +10974,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             ));
         }
         for field in &host.host_fields {
-            // 0x31 (GUI visibility mask) is GUI-local state with no TCS
-            // field: never resurrect it from a saved document.
+            // 0x31 (visibility mask) has no Remote-wire row: never
+            // resurrect it from a saved host-fields document. The
+            // mask document itself is the TCS-state
+            // `channel_visibility` field (CONTROLLER-SPEC §9.1).
             if field.property == 0x0031 {
                 continue;
             }
@@ -11011,6 +11103,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 )
             })
             .collect();
+        self.channel_visibility = host
+            .channel_visibility
+            .iter()
+            .map(|entry| ((entry.block, entry.channel), entry.mask))
+            .collect();
+        self.channel_visibility_published = host.channel_visibility_published;
         self.presets.clear();
         for entry in &host.presets {
             self.presets
@@ -14332,9 +14430,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 return written;
             }
-            // Leaf 0x31 is the remote-controls visibility mask: GUI-local
-            // presentation state with no TCS field. A client set of 0x31
-            // is consumed and dropped (never stored, never served).
+            // Leaf 0x31 is the remote-controls visibility mask. It
+            // is TCS-state (§9.1) but has no Remote-wire row: a
+            // client set of 0x31 is consumed and dropped (never
+            // stored from the wire, never served). GUIs publish
+            // the document on the settings plane instead.
             if property == 0x0031 {
                 return true;
             }
@@ -31839,8 +31939,9 @@ mod tests {
             "layout open/close preserved"
         );
         assert_eq!(trim(&backend), Some(-12.0), "channel trim preserved");
-        // Leaf 0x31 is GUI-local state: TCS has no field for it,
-        // so the set above was dropped.
+        // Leaf 0x31 has no Remote-wire row: the wire set above was
+        // dropped (the published mask document lives in TCS-state
+        // and is not snapshot content).
     }
 
     #[test]

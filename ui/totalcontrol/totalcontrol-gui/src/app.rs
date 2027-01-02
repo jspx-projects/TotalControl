@@ -3738,9 +3738,15 @@ pub struct TotalControl {
     pub channel_colours: HashMap<ChannelId, u8>,
     /// Per-channel controller visibility masks (Channel Layout
     /// dialog), non-default entries only; see
-    /// `CHANNEL_VISIBILITY_DEFAULT`. GUI-local, saved in the GUI
-    /// config.
+    /// `CHANNEL_VISIBILITY_DEFAULT`. TCS-state when linked (the
+    /// server document replaces this map on adoption); the GUI
+    /// config copy persists the standalone document and the
+    /// first-link seed source.
     pub channel_visibility: HashMap<ChannelId, u16>,
+    /// Whether this GUI has already seeded TCS with its local
+    /// masks (or adopted the server document). Guards the
+    /// one-time seed on first link when TCS holds no document.
+    pub visibility_seeded_from_local: bool,
     /// In-flight collapse/expand width animations, keyed by strip — only
     /// holds an entry while a strip is actually transitioning; pruned once
     /// settled (see `Message::CollapseTick`), which also lets the extra
@@ -5011,6 +5017,7 @@ fn new_with_device_handle(
         collapsed: HashSet::new(),
         channel_colours: HashMap::new(),
         channel_visibility: HashMap::new(),
+        visibility_seeded_from_local: false,
         collapse_anim: HashMap::new(),
         flyout_open: HashSet::new(),
         flyout_anim: HashMap::new(),
@@ -11818,27 +11825,46 @@ fn controller_counts(state: &TotalControl) -> [usize; 3] {
 /// dialog): every slot visible. The slot bits interleave the domains:
 /// even bits 0, 2, 4, 6 are MIDI Controller 1..4 and odd bits
 /// 1, 3, 5, 7 are OSC Controller 1..4; bits 8 and 9 carry no column and
-/// stay set (CONTROLLER-SPEC §9.1).
-pub const CHANNEL_VISIBILITY_DEFAULT: u16 = 0x03ff;
+/// stay set (CONTROLLER-SPEC §9.1). One law in core
+/// (`controllers::strip_filter`); this alias keeps the GUI name.
+pub const CHANNEL_VISIBILITY_DEFAULT: u16 =
+    crate::controllers::strip_filter::VISIBILITY_DEFAULT;
 
-/// The visibility mask of `cid` (its pair representative's), or the
-/// default all-visible mask when no entry is stored.
-fn channel_visibility_mask(state: &TotalControl, cid: ChannelId) -> u16 {
+/// The visibility document keyed by (block, channel) for the
+/// shared core filter (`controllers::strip_filter`).
+fn visibility_masks_btree(
+    state: &TotalControl,
+) -> std::collections::BTreeMap<(u8, usize), u16> {
     state
         .channel_visibility
-        .get(&normalize_channel(state, cid))
-        .copied()
-        .unwrap_or(CHANNEL_VISIBILITY_DEFAULT)
+        .iter()
+        .map(|(&cid, &mask)| (crate::controllers::strip_filter::block_of(cid), mask))
+        .collect()
+}
+
+/// The visibility mask of `cid` (its pair representative's), or the
+/// default all-visible mask when no entry is stored. The same
+/// core lookup both executors filter with, so the dialog, the
+/// GUI instances and the TCS instances agree on every channel.
+fn channel_visibility_mask(state: &TotalControl, cid: ChannelId) -> u16 {
+    crate::controllers::strip_filter::visibility_mask_for(
+        &visibility_masks_btree(state),
+        cid,
+        pair_linked(state, cid),
+    )
 }
 
 /// Whether `cid` is visible to controller slot `slot` (0..7): a
 /// main-hidden channel is visible to no controller, and a slot whose
-/// bit is clear is hidden from that slot (CONTROLLER-SPEC §9.1). No
-/// instance reads the slot bits until slot binding lands; the columns
-/// are shown but inert until then.
+/// bit is clear is hidden from that slot (CONTROLLER-SPEC §9.1).
+/// Every GUI-hosted instance's strip list filters by its slot bit
+/// through the shared core filter (`controller_row_strips`).
 fn channel_visible_to_slot(state: &TotalControl, cid: ChannelId, slot: u8) -> bool {
     !state.collapsed.contains(&normalize_channel(state, cid))
-        && channel_visibility_mask(state, cid) & (1u16 << slot) != 0
+        && crate::controllers::strip_filter::visible_to_bit(
+            channel_visibility_mask(state, cid),
+            slot,
+        )
 }
 
 /// The assigned strip colour of `cid`'s strip, or `None` for the
@@ -11889,12 +11915,46 @@ fn channel_layout_remote_text(mask: u16) -> String {
     }
 }
 
-/// The row as a strip list: a linked pair is one strip (its left channel)
-/// unless "Map Stereo to 2 Mono Channels" is on.
+/// The local visibility document as `[block, channel, mask]`
+/// entries (block 0 input, 1 playback, 2 output), sorted so the
+/// published form is stable.
+fn visibility_entries(state: &TotalControl) -> Vec<(u8, usize, u16)> {
+    let mut entries: Vec<(u8, usize, u16)> = state
+        .channel_visibility
+        .iter()
+        .map(|(&cid, &mask)| {
+            let (block, channel) = crate::controllers::strip_filter::block_of(cid);
+            (block, channel, mask)
+        })
+        .collect();
+    entries.sort_unstable();
+    entries
+}
+
+/// Publish the local visibility document to TCS (settings plane,
+/// page `visibility`). No-op while standalone: the local map is
+/// then the document.
+fn publish_visibility(state: &TotalControl) {
+    if let Some(link) = &state.tc_client {
+        link.settings_set(
+            "visibility",
+            serde_json::json!({ "entries": visibility_entries(state) }),
+        );
+    }
+}
+
+/// The row as a strip list for one controller instance: the shared
+/// core filter (`controllers::strip_filter`) — a linked pair is one
+/// strip unless "Map Stereo to 2 Mono Channels" is on, a
+/// main-hidden channel (`collapsed`) is in no controller's list,
+/// and a channel whose mask bit for `slot_bit` is clear is out of
+/// that instance's list. `slot_bit` is `None` only for a surface
+/// with no slot page (the ARC synthetic instance in TCS).
 fn controller_row_strips(
     state: &TotalControl,
     bus: crate::osc_rme::Bus,
     stereo_to_mono: bool,
+    slot_bit: Option<u8>,
 ) -> Vec<ChannelId> {
     use crate::osc_rme::Bus;
     let count = match bus {
@@ -11903,34 +11963,42 @@ fn controller_row_strips(
         Bus::Output => state.device.outputs().len(),
     }
     .min(crate::osc_rme::CHANNELS);
-    let mut strips = Vec::new();
-    let mut idx = 0;
-    while idx < count {
-        let cid = match bus {
+    let masks = visibility_masks_btree(state);
+    let pair_linked = |cid: ChannelId| pair_linked(state, cid);
+    let main_hidden = |cid: ChannelId| {
+        state.collapsed.contains(&normalize_channel(state, cid))
+    };
+    let slot_visible = |cid: ChannelId| match slot_bit {
+        Some(bit) => crate::controllers::strip_filter::visible_to_bit(
+            crate::controllers::strip_filter::visibility_mask_for(&masks, cid, pair_linked(cid)),
+            bit,
+        ),
+        None => true,
+    };
+    crate::controllers::strip_filter::row_strips(
+        count,
+        |idx| match bus {
             Bus::Input => ChannelId::Input(idx),
             Bus::Playback => ChannelId::Playback(idx),
             Bus::Output => ChannelId::Output(idx),
-        };
-        // A main-hidden channel is in no controller's list
-        // (CONTROLLER-SPEC §9.1).
-        if !state.collapsed.contains(&cid) {
-            strips.push(cid);
-        }
-        if !stereo_to_mono && pair_linked(state, cid) && idx + 1 < count {
-            idx += 2;
-        } else {
-            idx += 1;
-        }
-    }
-    strips
+        },
+        &pair_linked,
+        &main_hidden,
+        &slot_visible,
+        stereo_to_mono,
+    )
 }
 
-fn controller_strip_counts(state: &TotalControl, stereo_to_mono: bool) -> [usize; 3] {
+fn controller_strip_counts(
+    state: &TotalControl,
+    stereo_to_mono: bool,
+    slot_bit: Option<u8>,
+) -> [usize; 3] {
     use crate::osc_rme::Bus;
     [
-        controller_row_strips(state, Bus::Input, stereo_to_mono).len(),
-        controller_row_strips(state, Bus::Playback, stereo_to_mono).len(),
-        controller_row_strips(state, Bus::Output, stereo_to_mono).len(),
+        controller_row_strips(state, Bus::Input, stereo_to_mono, slot_bit).len(),
+        controller_row_strips(state, Bus::Playback, stereo_to_mono, slot_bit).len(),
+        controller_row_strips(state, Bus::Output, stereo_to_mono, slot_bit).len(),
     ]
 }
 
@@ -11942,8 +12010,16 @@ fn controller_window_for(state: &TotalControl, inst: usize) -> crate::mackie::Wi
         .map(|m| m.behaviour_on(&state.controller_settings.values_for_slot(instance.slot, &instance.protocol), "stereo_to_mono"))
         .unwrap_or(false);
     let nav = &instance.state.nav;
-    let strips = controller_row_strips(state, nav.bus, stereo);
-    std::array::from_fn(|i| strips.get(nav.bank + i).copied())
+    let bit = crate::controllers::strip_filter::slot_bit(instance.slot);
+    let strips = controller_row_strips(state, nav.bus, stereo, Some(bit));
+    // A bank past the filtered end (a channel was just hidden)
+    // shows the last window instead of an empty one.
+    let bank = if strips.is_empty() {
+        0
+    } else {
+        nav.bank.min(strips.len() - 1)
+    };
+    std::array::from_fn(|i| strips.get(bank + i).copied())
 }
 
 /// The instance processes input and sends feedback only while it is
@@ -13210,10 +13286,11 @@ fn apply_tc_client_update(
         state.mute_master.suspended = !update.global_masters.0;
         state.solo_master.suspended = !update.global_masters.1;
         state.layout_occupied = update.layout_occupied;
-        // The snapshot load preferences and the remote-controls
-        // visibility masks are GUI-local presentation state. They
-        // are never adopted from TCS: TCS stores neither, and the
-        // preferences travel as parameters on each snapshot recall.
+        // The snapshot load preferences are GUI-local presentation
+        // state: TCS stores neither, and the preferences travel as
+        // parameters on each snapshot recall. (The visibility
+        // masks are TCS-state instead; they adopt below, beside
+        // the preset picks.)
         // Slot-matched adoption: only the update whose server echo
         // names the slot this GUI requested may replace `collapsed`.
         // A rapid second recall overwrites the pending slot, so the
@@ -13361,6 +13438,31 @@ fn apply_tc_client_update(
             )
         })
         .collect();
+    // The visibility masks are TCS-state: once TCS holds a
+    // published document (even an empty one) it replaces the
+    // local map for every linked GUI. While TCS holds none, a
+    // linked GUI with local (migrated) masks seeds it exactly
+    // once; a GUI with no local masks publishes nothing, so a
+    // later GUI's masks can still seed. Standalone keeps the
+    // local map as the document.
+    if let Some(entries) = &update.channel_visibility {
+        state.channel_visibility = entries
+            .iter()
+            .filter_map(|&(cid, mask)| {
+                let cid = normalize_channel(state, cid);
+                let mask = (mask & 0x03ff) | 0x0300;
+                (mask != CHANNEL_VISIBILITY_DEFAULT && channel_exists(state, cid))
+                    .then_some((cid, mask))
+            })
+            .collect();
+        state.visibility_seeded_from_local = true;
+    } else if !state.visibility_seeded_from_local
+        && state.tc_client.is_some()
+        && !state.channel_visibility.is_empty()
+    {
+        state.visibility_seeded_from_local = true;
+        publish_visibility(state);
+    }
     state.layout_names = update.layout_names;
     // The served current snapshot (block-3 0x0000) lights the slot a
     // recall or store from any origin selected.  Only a served
@@ -13860,6 +13962,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Arc,
         Remote,
         GetRemote,
+        Visibility,
     }
     let tc_sync = if state.tc_client.is_some() {
         match &message {
@@ -13914,6 +14017,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             | Message::SetControllerOption { .. }
             | Message::SetControllerAssignment { .. }
             | Message::ResetControllerKeys(_, _) => TcSync::Midi,
+            Message::ChannelLayoutHideSlot(..) => TcSync::Visibility,
             _ => TcSync::None,
         }
     } else {
@@ -14057,7 +14161,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         let before = state.controller_instances[inst].state.nav.nav();
         let counts = controller_counts(state);
         let stereo = map.behaviour_on(&values, "stereo_to_mono");
-        let strip_counts = controller_strip_counts(state, stereo);
+        let slot_bit = crate::controllers::strip_filter::slot_bit(slot);
+        let strip_counts = controller_strip_counts(state, stereo, Some(slot_bit));
         let submix_count = state.device.output_pair_count().max(1);
         let mut dispatch = Vec::new();
         let mut loopback = false;
@@ -14100,8 +14205,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             let window = controller_window_for(state, inst);
             let out_window = {
-                let strips = controller_row_strips(state, crate::osc_rme::Bus::Output, stereo);
+                let strips =
+                    controller_row_strips(state, crate::osc_rme::Bus::Output, stereo, Some(slot_bit));
                 let bank = state.controller_instances[inst].state.nav.bank;
+                let bank = if strips.is_empty() {
+                    0
+                } else {
+                    bank.min(strips.len() - 1)
+                };
                 std::array::from_fn(|i| strips.get(bank + i).copied())
             };
             let arc_cfg = arc_pc_config(state);
@@ -17713,13 +17824,33 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             // Bits 8 and 9 carry no column and stay set.
             mask |= 0x0300;
+            // A linked pair is edited on its representative and the
+            // mask is mirrored to the sibling, so a later split
+            // keeps the pair's shared mask on both channels
+            // (CONTROLLER-SPEC §9.1).
+            let sibling = if pair_linked(state, cid) {
+                Some(match cid {
+                    ChannelId::Input(i) => ChannelId::Input(i ^ 1),
+                    ChannelId::Playback(i) => ChannelId::Playback(i ^ 1),
+                    ChannelId::Output(i) => ChannelId::Output(i ^ 1),
+                })
+            } else {
+                None
+            };
             if mask == CHANNEL_VISIBILITY_DEFAULT {
                 state.channel_visibility.remove(&cid);
+                if let Some(sibling) = sibling {
+                    state.channel_visibility.remove(&sibling);
+                }
             } else {
                 state.channel_visibility.insert(cid, mask);
+                if let Some(sibling) = sibling {
+                    state.channel_visibility.insert(sibling, mask);
+                }
             }
-            // The mask is GUI-local presentation state: it stays in
-            // this GUI's workspace and is never sent to TCS.
+            // Linked: TcSync::Visibility publishes the document to
+            // TCS-state below; standalone: the local map is the
+            // document and persists in the GUI config.
         }
         Message::ChannelLayoutColour(cid, index) => {
             let cid = normalize_channel(state, cid);
@@ -19517,6 +19648,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         link.settings_set("midi", change);
                     }
                 }
+            }
+            TcSync::Visibility => {
+                // The handler already edited the local map; publish
+                // the whole document (small, and the server stores
+                // it normalized) so every linked GUI and the TCS
+                // instances filter by the same masks.
+                publish_visibility(state);
             }
             TcSync::None => {}
         }
@@ -34294,6 +34432,7 @@ mod tests {
             &state,
             crate::osc_rme::Bus::Input,
             false,
+            None,
         );
         assert!(!strips.contains(&ChannelId::Input(0)));
         assert!(strips.contains(&ChannelId::Input(2)));
@@ -34302,6 +34441,43 @@ mod tests {
             ChannelId::Input(0),
             0
         ));
+    }
+
+    #[test]
+    fn a_slot_hidden_channel_leaves_only_its_slot_list() {
+        let mut state = new(true, None, None);
+        let _ = update(
+            &mut state,
+            Message::ChannelLayoutHideSlot(ChannelId::Input(0), 0, true),
+        );
+        assert_eq!(
+            state.channel_visibility.get(&ChannelId::Input(0)).copied(),
+            Some(0x03fe)
+        );
+        // A linked pair mirrors the mask to its sibling.
+        if super::pair_linked(&state, ChannelId::Input(0)) {
+            assert_eq!(
+                state.channel_visibility.get(&ChannelId::Input(1)),
+                state.channel_visibility.get(&ChannelId::Input(0))
+            );
+        }
+        let midi1 = super::controller_row_strips(
+            &state,
+            crate::osc_rme::Bus::Input,
+            false,
+            Some(0),
+        );
+        assert!(!midi1.contains(&ChannelId::Input(0)));
+        assert!(midi1.contains(&ChannelId::Input(2)));
+        // The OSC slot 1 list (bit 1) still carries the channel.
+        let osc1 = super::controller_row_strips(
+            &state,
+            crate::osc_rme::Bus::Input,
+            false,
+            Some(1),
+        );
+        assert!(osc1.contains(&ChannelId::Input(0)));
+        assert!(super::channel_visible_to_slot(&state, ChannelId::Input(0), 1));
     }
 
     #[test]
@@ -35357,6 +35533,7 @@ mod tests {
             snapshot_current: None,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility: None,
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
@@ -35409,6 +35586,7 @@ mod tests {
                 snapshot_current: None,
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
+                channel_visibility: None,
             }
         };
         apply_tc_client_update(&mut state, publication(false, false));
@@ -35462,6 +35640,7 @@ mod tests {
                 snapshot_current: None,
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
+                channel_visibility: None,
             }
         };
         apply_tc_client_update(&mut state, publication(-20.0));
@@ -35479,18 +35658,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tc_publication_never_overrides_local_masks_and_preferences() {
-        // The remote-controls masks and the snapshot load
-        // preferences are GUI-local presentation state. TCS stores
-        // neither, so a publication carries no fields for them and
-        // applying one must leave this GUI's values untouched.
+    fn a_tc_publication_adopts_published_masks_but_never_the_preferences() {
+        // The visibility masks are TCS-state: a publication with
+        // no document (None) leaves the local masks standing,
+        // a publication with a document replaces them. The
+        // snapshot load preferences stay GUI-local either way:
+        // a publication never carries them.
         let mut state = new(true, None, None);
         state
             .channel_visibility
             .insert(ChannelId::Input(0), 0x03fc);
         state.load_rec_play_with_snapshot = true;
         state.load_groups_with_snapshot = true;
-        let update = crate::tc_client::TcClientUpdate {
+        let make = |channel_visibility| crate::tc_client::TcClientUpdate {
             scene: totalcontrol_core::Scene::new("Fireface UCX"),
             connected: true,
             notice: None,
@@ -35520,13 +35700,24 @@ mod tests {
             snapshot_current: None,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility,
         };
-        let _ = apply_tc_client_update(&mut state, update);
+        let _ = apply_tc_client_update(&mut state, make(None));
         assert_eq!(
             super::channel_visibility_mask(&state, ChannelId::Input(0)),
             0x03fc,
-            "the local mask survives a publication"
+            "an unpublished publication leaves the local mask"
         );
+        let _ = apply_tc_client_update(
+            &mut state,
+            make(Some(vec![(ChannelId::Input(0), 0x03fe)])),
+        );
+        assert_eq!(
+            super::channel_visibility_mask(&state, ChannelId::Input(0)),
+            0x03fe,
+            "the published document replaces the local mask"
+        );
+        assert!(state.visibility_seeded_from_local);
         assert!(state.load_rec_play_with_snapshot);
         assert!(state.load_groups_with_snapshot);
     }
@@ -35628,6 +35819,7 @@ mod tests {
             snapshot_current,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility: None,
         };
         apply_tc_client_update(&mut state, make(Some(3)));
         assert_eq!(
@@ -35679,6 +35871,7 @@ mod tests {
             snapshot_current: None,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility: None,
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(
@@ -35879,6 +36072,7 @@ mod tests {
             snapshot_current: None,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility: None,
         };
         apply_tc_client_update(&mut state, update);
         assert!(state.groups[0].mute_linked, "M1 link adopted");
@@ -38596,6 +38790,7 @@ mod tests {
             snapshot_current: None,
             layout_names: Default::default(),
             preset_selected: Vec::new(),
+            channel_visibility: None,
         };
         apply_tc_client_update(&mut state, publication((false, false)));
         assert!(state.mute_master.suspended, "the served enable adopts");
@@ -38647,6 +38842,7 @@ mod tests {
                 snapshot_current: None,
                 layout_names: Default::default(),
                 preset_selected: Vec::new(),
+                channel_visibility: None,
             };
         apply_tc_client_update(&mut state, publication(1, vec![ChannelId::Input(0)]));
         assert!(

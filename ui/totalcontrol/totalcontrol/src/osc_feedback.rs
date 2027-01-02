@@ -20,6 +20,12 @@ pub struct FbCtx<'a> {
     pub meters_in: &'a [f32],
     pub meters_pb: &'a [f32],
     pub meters_out: &'a [f32],
+    /// The served main-hidden channels. Classic OSC has one
+    /// listener, not four slot pages, so no slot bit filters
+    /// here: a main-hidden channel's feedback is skipped and
+    /// the remaining channels keep their wire numbering (a gap
+    /// where the hidden channel stood).
+    pub hidden: &'a [ChannelId],
     pub out: Vec<OscPacket>,
 }
 
@@ -41,6 +47,25 @@ impl<'a> FbCtx<'a> {
     }
     pub fn send(&mut self, addr: String, args: Vec<OscType>) {
         self.out.push(OscPacket::Message(OscMessage { addr, args }));
+    }
+    /// Whether `cid` is main-hidden. A pair representative's hide
+    /// covers its odd sibling, matching the served hide law.
+    pub fn is_hidden(&self, cid: ChannelId) -> bool {
+        if self.hidden.contains(&cid) {
+            return true;
+        }
+        match cid {
+            ChannelId::Input(i) if i % 2 == 1 => {
+                self.hidden.contains(&ChannelId::Input(i - 1))
+            }
+            ChannelId::Playback(i) if i % 2 == 1 => {
+                self.hidden.contains(&ChannelId::Playback(i - 1))
+            }
+            ChannelId::Output(i) if i % 2 == 1 => {
+                self.hidden.contains(&ChannelId::Output(i - 1))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -216,6 +241,9 @@ pub fn page1(ctx: &mut FbCtx) {
             Bus::Playback => ChannelId::Playback(idx),
             Bus::Output => ChannelId::Output(idx),
         };
+        if ctx.is_hidden(cid) {
+            continue;
+        }
         page1_channel(ctx, cid, n);
     }
     if let Some(pair) = ctx.scene.settings.main_out {
@@ -248,10 +276,12 @@ pub fn page2(ctx: &mut FbCtx) {
         Bus::Playback => ChannelId::Playback(idx),
         Bus::Output => ChannelId::Output(idx),
     };
-    page2_channel(ctx, cid);
-    let value = selected_meter(ctx);
-    ctx.value("/2/levelLeft".into(), value);
-    ctx.value("/2/levelRight".into(), value);
+    if !ctx.is_hidden(cid) {
+        page2_channel(ctx, cid);
+        let value = selected_meter(ctx);
+        ctx.value("/2/levelLeft".into(), value);
+        ctx.value("/2/levelRight".into(), value);
+    }
     if let Some(out) = ctx.scene.outputs.get(ctx.rme.submix * 2) {
         ctx.string("/2/labelSubmix".into(), out.name.clone());
     }
@@ -261,13 +291,28 @@ pub fn meters(ctx: &mut FbCtx) {
     let end = (ctx.rme.bank + ctx.rme.bank_size.max(1)).min(crate::osc_rme::CHANNELS);
     for idx in ctx.rme.bank..end {
         let n = idx - ctx.rme.bank + 1;
+        let cid = match ctx.rme.bus {
+            Bus::Input => ChannelId::Input(idx),
+            Bus::Playback => ChannelId::Playback(idx),
+            Bus::Output => ChannelId::Output(idx),
+        };
+        if ctx.is_hidden(cid) {
+            continue;
+        }
         let value = page1_meter(ctx, idx);
         ctx.value(format!("/1/level{n}Left"), value);
         ctx.value(format!("/1/level{n}Right"), value);
     }
-    let selected = selected_meter(ctx);
-    ctx.value("/2/levelLeft".into(), selected);
-    ctx.value("/2/levelRight".into(), selected);
+    let selected_cid = match ctx.rme.bus {
+        Bus::Input => ChannelId::Input(ctx.rme.channel),
+        Bus::Playback => ChannelId::Playback(ctx.rme.channel),
+        Bus::Output => ChannelId::Output(ctx.rme.channel),
+    };
+    if !ctx.is_hidden(selected_cid) {
+        let selected = selected_meter(ctx);
+        ctx.value("/2/levelLeft".into(), selected);
+        ctx.value("/2/levelRight".into(), selected);
+    }
 }
 
 fn any_muted(scene: &Scene) -> bool {
@@ -748,6 +793,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page2_channel(&mut ctx, ChannelId::Input(rme.channel));
@@ -769,6 +815,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page1_channel(&mut ctx, cid, n);
@@ -861,6 +908,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page1(&mut ctx);
@@ -889,6 +937,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page2_channel(&mut ctx, ChannelId::Output(0));
@@ -937,6 +986,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page4(&mut ctx);
@@ -971,6 +1021,7 @@ mod tests {
             meters_in: &[],
             meters_pb: &[],
             meters_out: &[],
+            hidden: &[],
             out: Vec::new(),
         };
         page4(&mut ctx);

@@ -2407,10 +2407,13 @@ columns for MIDI/OSC visibility (which controllers — MIDI or OSC 1 to
 4 — may see the channel). Edits apply at once; closing the settings
 window keeps them.
 
-Controller visibility belongs to the window that sets it. It is saved
-with that window's own settings on its own computer, whether or not it
-is connected to TCS. A change in one window does not appear in any
-other window.
+Controller visibility is shared. When the window is connected to TCS,
+the visibility settings are stored by TCS for the unit, and a change
+in one window appears in every other connected window and in the
+controllers TCS runs. A window running without TCS keeps its own
+visibility settings on its own computer. A linked pair of channels
+is set on its left channel and applies to both channels until you
+separate the pair.
 
 Recalling a layout shows or hides strips in the window that asked for
 it. Other windows keep their own strips as they are. Press a layout

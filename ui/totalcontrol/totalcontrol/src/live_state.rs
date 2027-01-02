@@ -112,6 +112,19 @@ pub struct PresetSelectionDocument {
     pub slot: usize,
 }
 
+/// One channel's controller-visibility mask: `block` is 0 input,
+/// 1 playback, 2 output; `mask` is the 10-bit leaf-`0x31` mask
+/// (default all bits set, so only non-default entries are stored).
+/// The mask is TCS-state: the Channel Layout dialog edits it in
+/// any GUI, and every executor filters by it (CONTROLLER-SPEC
+/// §9.1). A snapshot recall never carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibilityDocument {
+    pub block: u8,
+    pub channel: usize,
+    pub mask: u16,
+}
+
 /// Control Room runtime values that are served records but not model fields.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RuntimeDocument {
@@ -188,6 +201,16 @@ pub struct HostDocument {
     /// reopened preset list highlights it on every client.
     #[serde(default)]
     pub preset_selected: Vec<PresetSelectionDocument>,
+    /// Per-channel controller-visibility masks (non-default
+    /// entries only). Empty until first published by a GUI.
+    #[serde(default)]
+    pub channel_visibility: Vec<VisibilityDocument>,
+    /// Whether any GUI has published a visibility document. Until
+    /// then the status plane carries no mask key and a linked GUI
+    /// keeps (and seeds from) its local masks; once published,
+    /// even an empty document is authoritative.
+    #[serde(default)]
+    pub channel_visibility_published: bool,
     #[serde(default)]
     pub opaque: Vec<RecordDocument>,
     #[serde(default)]

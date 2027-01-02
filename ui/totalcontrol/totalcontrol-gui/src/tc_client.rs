@@ -175,9 +175,13 @@ struct Shared {
     /// The remembered preset-menu selections (status plane):
     /// (channel, family is EQ, sub is Factory, zero-based slot).
     preset_selected: Vec<(ChannelId, bool, bool, usize)>,
-    // Remote-controls visibility masks and the snapshot load
-    // preferences are GUI-local presentation state. They never
-    // ride the status plane: TCS stores neither.
+    /// The per-channel controller-visibility masks (status
+    /// plane): `(channel, mask)` non-default entries, or `None`
+    /// while TCS holds no published document (the key stays
+    /// absent until a GUI first publishes one).
+    channel_visibility: Option<Vec<(ChannelId, u16)>>,
+    // The snapshot load preferences are GUI-local presentation
+    // state. They never ride the status plane.
 }
 
 pub enum Outbound {
@@ -235,6 +239,11 @@ pub struct TcClientUpdate {
     /// (channel, family is EQ, sub is Factory, zero-based slot).
     /// TCS-state: the server list is authoritative for every GUI.
     pub preset_selected: Vec<(ChannelId, bool, bool, usize)>,
+    /// The per-channel controller-visibility masks (status
+    /// plane): `None` until a GUI publishes a document to TCS;
+    /// once published (even empty) the server list is
+    /// authoritative for every linked GUI.
+    pub channel_visibility: Option<Vec<(ChannelId, u16)>>,
 }
 
 pub struct TcClientHandle {
@@ -347,6 +356,7 @@ impl TcClientHandle {
             snapshot_dirty: shared.snapshot_dirty,
             layout_current: shared.layout_current,
             preset_selected: shared.preset_selected.clone(),
+            channel_visibility: shared.channel_visibility.clone(),
         })
     }
 }
@@ -625,6 +635,7 @@ pub fn client(target: &str) -> TcClientInit {
         snapshot_dirty: false,
         layout_current: 0,
         preset_selected: Vec::new(),
+        channel_visibility: None,
         snapshot_current: None,
         layout_names: std::array::from_fn(|i| format!("Layout {}", i + 1)),
     }));
@@ -1333,8 +1344,8 @@ fn session_loop(
                 // Host-only trims ride the status plane: they have
                 // no served record. Entries are [block, internal
                 // channel index, dB]; absence means trim 0. The
-                // leaf-0x31 masks and snapshot load preferences are
-                // GUI-local and never ride this plane.
+                // snapshot load preferences are GUI-local and never
+                // ride this plane.
                 fn status_channel(block: u64, index: usize) -> Option<ChannelId> {
                     match block {
                         0 => Some(ChannelId::Input(index)),
@@ -1383,7 +1394,29 @@ fn session_loop(
                             })
                             .collect::<Vec<_>>()
                     });
+                // Visibility masks: [block, channel, mask] entries.
+                // The key is absent until a GUI first publishes a
+                // document; once present (even as an empty list) the
+                // server document replaces the local one.
+                let channel_visibility = status
+                    .get("channel_visibility")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|entry| {
+                                let entry = entry.as_array()?;
+                                let cid = status_channel(
+                                    entry.first()?.as_u64()?,
+                                    entry.get(1)?.as_u64()? as usize,
+                                )?;
+                                Some((cid, entry.get(2)?.as_u64()? as u16))
+                            })
+                            .collect::<Vec<_>>()
+                    });
                 let mut shared = shared.lock().unwrap();
+                if let Some(entries) = channel_visibility {
+                    shared.channel_visibility = Some(entries);
+                }
                 if let Some(dirty) = snapshot_dirty {
                     shared.snapshot_dirty = dirty;
                 }
