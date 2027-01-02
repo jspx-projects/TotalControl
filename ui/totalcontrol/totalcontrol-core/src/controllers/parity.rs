@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use crate::program_keys::{KeyAssignment, ProgramKeysConfig};
 use crate::ChannelId;
 
-use super::message::SurfaceMessage as Message;
+use super::message::{EncoderStep, SurfaceMessage as Message};
 use crate::controllers::settings::ControllerValue;
 use crate::controllers::mackie::{
     self, MackieConfig, MackieNav, MidiEvent, StripFeedback, Window, STRIPS,
@@ -595,15 +595,17 @@ fn the_arc_encoder_nudges_its_target() {
     let assignments = BTreeMap::new();
     let ctx = arc_ctx(&values, &assignments);
     let mut state = InstanceState::default();
-    // One click clockwise: 0.5 dB on the default main target.
+    // One click clockwise on the default main target: the standard
+    // option carries the position-table law.
     let ev = MidiEvent::Cc { ch: 0, cc: 16, val: 0x01 };
     let events = engine::decode(&map, &mut state, &ev);
     let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
     assert_eq!(msgs.len(), 1);
     match &msgs[0] {
-        Message::EncoderNudge { target, db } => {
+        Message::EncoderNudge { target, steps, mode } => {
             assert_eq!(target, "main");
-            assert!((db - 0.5).abs() < 1e-6);
+            assert_eq!(*steps, 1);
+            assert_eq!(*mode, EncoderStep::Table);
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -620,9 +622,10 @@ fn the_arc_encoder_nudges_its_target() {
     let events = engine::decode(&map, &mut state, &ev);
     let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
     match &msgs[0] {
-        Message::EncoderNudge { target, db } => {
+        Message::EncoderNudge { target, steps, mode } => {
             assert_eq!(target, "phones1");
-            assert!((db + 0.1).abs() < 1e-6);
+            assert_eq!(*steps, -1);
+            assert_eq!(*mode, EncoderStep::Snap(0.1));
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -725,9 +728,10 @@ fn stored_pc_assignments_drive_arc_usb_keys_and_encoder() {
     let events = engine::decode(&map, &mut state, &ev);
     let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
     match &msgs[0] {
-        Message::EncoderNudge { target, db } => {
+        Message::EncoderNudge { target, steps, mode } => {
             assert_eq!(target, "main");
-            assert!((db - 0.1).abs() < 1e-6);
+            assert_eq!(*steps, 1);
+            assert_eq!(*mode, EncoderStep::Snap(0.1));
         }
         other => panic!("unexpected {other:?}"),
     }

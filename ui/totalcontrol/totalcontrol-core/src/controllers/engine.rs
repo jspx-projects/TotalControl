@@ -12,7 +12,7 @@ use std::time::Instant;
 use crate::program_keys::{encoder_code_for_slot, ProgramKeysConfig};
 use crate::ChannelId;
 
-use super::message::SurfaceMessage as Message;
+use super::message::{EncoderStep, SurfaceMessage as Message};
 use crate::controllers::settings::ControllerValue;
 use crate::controllers::mackie::{
     self, fader_to_gain, MackieAction, MackieNav, MidiEvent, StripFeedback, Window, STRIPS,
@@ -44,7 +44,6 @@ pub enum Decoded {
 pub struct InstanceState {
     pub nav: MackieNav,
     pub encoder_target: String,
-    pub encoder_remainder: f32,
     pub cc_pair_msb: HashMap<(u8, u8), u8>,
     pub pressed: HashSet<usize>,
     pub last_recall: Option<Instant>,
@@ -67,7 +66,6 @@ impl Default for InstanceState {
         Self {
             nav: MackieNav::default(),
             encoder_target: "main".into(),
-            encoder_remainder: 0.0,
             cc_pair_msb: HashMap::new(),
             pressed: HashSet::new(),
             last_recall: None,
@@ -283,6 +281,11 @@ fn decode_value(map: &ControllerMap, encoding: Option<&str>, raw: u16) -> Decode
             if let Some(max) = enc.max_step {
                 mag = mag.min(i32::from(max));
             }
+            Decoded::Steps(if v & 0x40 != 0 { -mag } else { mag })
+        }
+        Some("relative_low_nibble") => {
+            let v = raw as u8;
+            let mag = i32::from(v & 0x0f);
             Decoded::Steps(if v & 0x40 != 0 { -mag } else { mag })
         }
         _ => Decoded::Raw(u32::from(raw)),
@@ -510,7 +513,7 @@ pub fn dispatch(
             let Some(cid) = strip(index) else {
                 return Vec::new();
             };
-            vec![Message::MackiePanNudge(cid, strip_out(nav, cid), (steps * 2) as i16)]
+            vec![Message::MackiePanNudge(cid, strip_out(nav, cid), (steps * 5) as i16)]
         }
         "strip_pan_center" => strip(index)
             .map(|cid| vec![Message::PanChanged(cid, strip_out(nav, cid), 0)])
@@ -654,17 +657,10 @@ pub fn dispatch(
             if steps == 0 {
                 return Vec::new();
             }
-            let step_db = match map.option_choice(ctx.values, "encoder_step").as_str() {
-                "fine" => 0.1,
-                _ => 0.5,
+            let mode = match map.option_choice(ctx.values, "encoder_step").as_str() {
+                "fine" => EncoderStep::Snap(0.1),
+                _ => EncoderStep::Table,
             };
-            // Accumulate any sub-step remainder from earlier events; the
-            // dB value itself is not quantized.
-            let db = steps as f32 * step_db + state.encoder_remainder;
-            state.encoder_remainder = 0.0;
-            if db == 0.0 {
-                return Vec::new();
-            }
             let target = if map.behaviour_on(ctx.values, "encoder_follows_selection") {
                 match ctx.selected_pair {
                     Some(_) => "selected".to_string(),
@@ -676,7 +672,7 @@ pub fn dispatch(
             if target == "none" {
                 return Vec::new();
             }
-            vec![Message::EncoderNudge { target, db }]
+            vec![Message::EncoderNudge { target, steps, mode }]
         }
         "layout_preset" => vec![Message::LayoutClicked(arg_int(&arg) as u8)],
         // Unavailable actions: inert until the model carries them.
@@ -694,6 +690,55 @@ fn momentary_set(action: &str, _arg: &Arg, on: bool) -> Vec<Message> {
         "external_input" => vec![Message::ExternalInput(on)],
         _ => Vec::new(),
     }
+}
+
+/// The reference Default encoder function's position table: entry 0 is
+/// a sentinel, entries 1.. are the fader grid from +6 dB down. Spacings
+/// over entries 1..=54 are 0.5 dB near 0 dB widening to 3.0 dB at the
+/// bottom; there is no escalation counter, the step size is a function
+/// of the current value.
+const ARC_ENCODER_TABLE: [f32; 65] = [
+    0.0, 6.0, 5.0, 4.5, 4.0, 3.5, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0, -2.5,
+    -3.0, -3.5, -4.0, -4.5, -5.0, -6.0, -7.0, -8.0, -9.0, -10.0, -11.0, -12.0, -13.0, -14.0, -15.0,
+    -16.5, -18.0, -19.5, -21.0, -22.5, -24.0, -25.5, -27.5, -29.5, -31.5, -33.5, -35.5, -38.0,
+    -40.5, -43.0, -45.5, -48.5, -51.5, -54.5, -57.5, -60.5, -63.5, -66.0, -70.0, -71.0, -72.0,
+    -73.0, -74.0, -75.0, -76.0, -77.0, -78.0,
+];
+
+/// The new volume in dB after an ARC encoder turn, under one step law.
+/// `steps` is the signed aggregated detent count. The result is clamped
+/// to the fader range −65..+6 dB; −65 is the muted floor.
+pub fn arc_encoder_db(current_db: f32, steps: i32, mode: EncoderStep) -> f32 {
+    let target = match mode {
+        EncoderStep::Table => {
+            // Binary search for the table position of the current value:
+            // keep a candidate bit while the midpoint of the candidate
+            // cell exceeds the current value.
+            let mut idx: i32 = if current_db < -15.75 { 0x20 } else { 0 };
+            for bit in [0x10, 0x08, 0x04, 0x02, 0x01] {
+                let cand = idx | bit;
+                let mid = (ARC_ENCODER_TABLE[cand as usize]
+                    + ARC_ENCODER_TABLE[cand as usize + 1])
+                    * 0.5;
+                if mid > current_db {
+                    idx = cand;
+                }
+            }
+            let idx = idx.min(54);
+            let idx = (idx - steps).max(0);
+            ARC_ENCODER_TABLE[idx as usize + 1]
+        }
+        EncoderStep::Snap(step) => {
+            let v = (current_db + steps as f32 * step) / step;
+            let r = if v >= 0.0 {
+                (v + 0.5).floor()
+            } else {
+                (v - 0.5).ceil()
+            };
+            r * step
+        }
+    };
+    target.clamp(-65.0, 6.0)
 }
 
 // ---- ARC USB Settings (PC bank) dispatch -----------------------------------
@@ -844,7 +889,7 @@ fn arc_pc_hold_release(code: i16, state: &mut InstanceState) -> Vec<Message> {
 
 /// Dispatch one ARC USB event through the stored PC-bank assignments.
 fn dispatch_arc_pc(
-    map: &ControllerMap,
+    _map: &ControllerMap,
     state: &mut InstanceState,
     ctx: &DispatchCtx<'_>,
     cfg: &ProgramKeysConfig,
@@ -877,17 +922,15 @@ fn dispatch_arc_pc(
         let Some(target) = arc_pc_enc_target(code) else {
             return Vec::new();
         };
-        let step_db = match code {
-            -85 => 0.1,
-            -86 => 0.5,
-            _ => match map.option_choice(ctx.values, "encoder_step").as_str() {
-                "fine" => 0.1,
-                _ => 0.5,
-            },
+        let mode = match code {
+            -85 => EncoderStep::Snap(0.1),
+            -86 => EncoderStep::Snap(0.5),
+            _ => EncoderStep::Table,
         };
         return vec![Message::EncoderNudge {
             target: target.to_string(),
-            db: steps as f32 * step_db,
+            steps,
+            mode,
         }];
     }
     let Some(row) = arc_pc_row(&control.id) else {
@@ -1350,15 +1393,8 @@ pub fn refresh(
                     mackie::pitch_bend(channel, v).to_vec()
                 }
                 (FbValue::Pan(pan), Kind::Cc) => {
-                    // ring_position: mode 0, position 0..11 from the pan,
-                    // bit 6 the centre LED.
-                    let pos = (((f32::from(*pan) + 100.0) / 200.0) * 11.0)
-                        .round()
-                        .clamp(0.0, 11.0) as u8;
-                    let mut val = pos;
-                    if *pan == 0 {
-                        val |= 0x40;
-                    }
+                    // ring_position: the single-dot position only.
+                    let val = mackie::ring_value(*pan);
                     let key = (fi, index);
                     if state.feedback.values.get(&key) == Some(&u16::from(val)) {
                         continue;
@@ -1511,6 +1547,39 @@ fn refresh_lcd(
 #[cfg(test)]
 mod snapshot_currency_tests {
     use super::snapshot_currency;
+
+    #[test]
+    fn the_table_law_steps_by_position() {
+        use super::arc_encoder_db;
+        use crate::controllers::message::EncoderStep;
+        // 0.5 dB spacings near 0 dB.
+        assert_eq!(arc_encoder_db(0.0, 1, EncoderStep::Table), 0.5);
+        assert_eq!(arc_encoder_db(0.0, -1, EncoderStep::Table), -0.5);
+        // Wider spacings further down: −20 dB steps by 2 dB.
+        assert_eq!(arc_encoder_db(-20.0, 1, EncoderStep::Table), -18.0);
+        assert_eq!(arc_encoder_db(-20.0, -1, EncoderStep::Table), -21.0);
+        // 3 dB spacing in the −48.5 region.
+        assert_eq!(arc_encoder_db(-48.5, 1, EncoderStep::Table), -45.5);
+        assert_eq!(arc_encoder_db(-48.5, -1, EncoderStep::Table), -51.5);
+        // Multiple detents jump multiple entries.
+        assert_eq!(arc_encoder_db(0.0, 3, EncoderStep::Table), 1.5);
+        // The muted floor steps up to the first table entry above it.
+        assert_eq!(arc_encoder_db(-65.0, 1, EncoderStep::Table), -63.5);
+        // Clamped at the top and at the muted floor.
+        assert_eq!(arc_encoder_db(6.0, 1, EncoderStep::Table), 6.0);
+        assert_eq!(arc_encoder_db(-63.5, -1, EncoderStep::Table), -65.0);
+    }
+
+    #[test]
+    fn the_snap_laws_round_to_their_grid() {
+        use super::arc_encoder_db;
+        use crate::controllers::message::EncoderStep;
+        assert_eq!(arc_encoder_db(-20.3, 1, EncoderStep::Snap(0.5)), -20.0);
+        assert_eq!(arc_encoder_db(-20.3, -1, EncoderStep::Snap(0.5)), -21.0);
+        assert_eq!(arc_encoder_db(-20.34, 1, EncoderStep::Snap(0.1)), -20.2);
+        assert_eq!(arc_encoder_db(5.9, 2, EncoderStep::Snap(0.5)), 6.0);
+        assert_eq!(arc_encoder_db(-64.9, -1, EncoderStep::Snap(0.1)), -65.0);
+    }
 
     #[test]
     fn currency_is_selected_and_not_dirty() {

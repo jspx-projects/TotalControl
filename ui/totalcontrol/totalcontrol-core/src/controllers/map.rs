@@ -350,6 +350,7 @@ pub const NUMERIC_ENCODINGS: &[&str] = &[
     "absolute_14bit",
     "relative_7bit",
     "relative_signed_bit",
+    "relative_low_nibble",
     "ring_position",
     "mackie_meter_nibble",
     "ascii",

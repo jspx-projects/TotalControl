@@ -13,7 +13,7 @@ use totalcontrol_link::record::Record;
 use crate::mackie::MackieAction;
 use crate::osc_rme::RmeToggle;
 
-pub use totalcontrol_core::controllers::message::GroupLink;
+pub use totalcontrol_core::controllers::message::{EncoderStep, GroupLink};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -80,7 +80,7 @@ pub enum Message {
     MackieAction(MackieAction),
     MackieHandshake(usize, [u8; 4]),
     MackiePanNudge(ChannelId, usize, i16),
-    EncoderNudge { target: String, db: f32 },
+    EncoderNudge { target: String, steps: i32, mode: EncoderStep },
     Undo,
     Redo,
     Dim(bool),
@@ -137,7 +137,7 @@ impl From<totalcontrol_core::controllers::message::SurfaceMessage> for Message {
         S::RmeDynamicsField { channel, field, value } => Message::RmeDynamicsField { channel, field, value },
         S::OscRmeFx { echo, field, value } => Message::OscRmeFx { echo, field, value },
         S::RoomEqField { output, band, field, value } => Message::RoomEqField { output, band, field, value },
-        S::EncoderNudge { target, db } => Message::EncoderNudge { target, db },
+        S::EncoderNudge { target, steps, mode } => Message::EncoderNudge { target, steps, mode },
         S::ControlRoomRecall => Message::ControlRoomRecall,
         S::Undo => Message::Undo,
         S::Redo => Message::Redo,
@@ -641,17 +641,22 @@ pub fn translate(
             let next = (cur as i32 + *delta as i32).clamp(-100, 100) as i8;
             let _ = rec.set_pan(*cid, *out, next);
         }
-        Message::EncoderNudge { target, db } => {
+        Message::EncoderNudge { target, steps, mode } => {
             if let Some(idx) = target.strip_prefix("gain:").and_then(|s| s.parse::<usize>().ok()) {
                 if let Some(input) = scene.inputs.get(idx) {
-                    // Raw step: nudge by whole steps approximating the dB delta.
+                    // Raw step: nudge by whole steps at the law's base step.
+                    let step_db = match mode {
+                        EncoderStep::Snap(s) => *s,
+                        EncoderStep::Table => 0.5,
+                    };
                     let cur = input.gain.unwrap_or(0) as i32;
-                    let next = (cur + db.round() as i32).clamp(0, u32::MAX as i32) as u32;
+                    let next = (cur + (steps as f32 * step_db).round() as i32)
+                        .clamp(0, u32::MAX as i32) as u32;
                     let _ = rec.set_gain(idx, next);
                 }
             } else {
-                // ARC encoder targets: main / phonesN / selected.  Nudge
-                // the pair volume by the dB delta, both sides together.
+                // ARC encoder targets: main / phonesN / selected.  Step
+                // the pair volume by the encoder law, both sides together.
                 let pair = match target.as_str() {
                     "main" => scene.settings.main_out,
                     "selected" => Some(submix),
@@ -673,7 +678,9 @@ pub fn translate(
                         .map(|c| c.volume)
                         .unwrap_or(0.0);
                     let db_now = if gain <= 0.0 { -65.0 } else { 20.0 * gain.log10() };
-                    let next_db = (db_now + db).clamp(-65.0, 6.0);
+                    let next_db = totalcontrol_core::controllers::engine::arc_encoder_db(
+                        db_now, *steps, *mode,
+                    );
                     let next = if next_db <= -65.0 {
                         0.0
                     } else {

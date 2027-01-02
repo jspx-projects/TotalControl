@@ -348,7 +348,8 @@ feedback.
 | `absolute_14bit` | absolute | `v / 16383`; `order` is `low_first` (default) or `high_first` |
 | `relative_7bit` | relative | 1–63 up, 65–127 down, magnitude as reported |
 | `relative_signed_bit` | relative | bit 6 is the direction bit, magnitude in the low bits; `max_step` clamps it |
-| `ring_position` | absolute | 0–11 dot position, bit 6 the centre LED |
+| `relative_low_nibble` | relative | bit 6 is the direction bit, magnitude in the low nibble |
+| `ring_position` | absolute | single-dot position `trunc(pan*5/100 + 6) & 0x0f`; no mode or centre bits |
 | `mackie_meter_nibble` | absolute | the meter scale of the Mackie document |
 | `ascii` | text | SysEx payload text |
 | `constant` | constant | `{ "value": n }`; the same byte every time |

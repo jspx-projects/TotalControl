@@ -3162,8 +3162,12 @@ pub enum Message {
     MackieAction(crate::mackie::MackieAction),
     /// A relative VPOT turn: nudge the pan by the delta, clamped.
     MackiePanNudge(ChannelId, usize, i16),
-    /// A controller encoder nudge on its target output, in dB.
-    EncoderNudge { target: String, db: f32 },
+    /// A controller encoder turn on its target output.
+    EncoderNudge {
+        target: String,
+        steps: i32,
+        mode: totalcontrol_core::controllers::message::EncoderStep,
+    },
     /// The legacy Mackie codec's handshake reply request. The generic
     /// engine replies directly; this variant serves the parity oracle.
     #[allow(dead_code)]
@@ -3506,7 +3510,7 @@ impl From<totalcontrol_core::controllers::message::SurfaceMessage> for Message {
         S::RmeDynamicsField { channel, field, value } => Message::RmeDynamicsField { channel, field, value },
         S::OscRmeFx { echo, field, value } => Message::OscRmeFx { echo, field, value },
         S::RoomEqField { output, band, field, value } => Message::RoomEqField { output, band, field, value },
-        S::EncoderNudge { target, db } => Message::EncoderNudge { target, db },
+        S::EncoderNudge { target, steps, mode } => Message::EncoderNudge { target, steps, mode },
         S::ControlRoomRecall => Message::ControlRoomRecall,
         S::Undo => Message::Undo,
         S::Redo => Message::Redo,
@@ -18006,8 +18010,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             controller_log_line(state, format!("Controller {} opened", inst + 1));
         }
-        Message::EncoderNudge { target, db } => {
-            // Resolve the target to an output pair and nudge its volume.
+        Message::EncoderNudge { target, steps, mode } => {
+            // Resolve the target to an output pair and step its volume.
             let pair = match target.as_str() {
                 "main" => mackie_main_pair(state),
                 "selected" => Some(state.sel_out),
@@ -18020,7 +18024,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let left = ChannelId::Output(pair * 2);
                 let gain = channel_level(state, left, pair * 2);
                 let db_now = if gain <= 0.0 { -65.0 } else { 20.0 * gain.log10() };
-                let next_db = (db_now + db).clamp(-65.0, 6.0);
+                let next_db =
+                    crate::controllers::engine::arc_encoder_db(db_now, steps, mode);
                 let next = if next_db <= -65.0 {
                     0.0
                 } else {

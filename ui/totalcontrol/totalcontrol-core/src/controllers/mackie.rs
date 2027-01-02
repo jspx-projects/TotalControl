@@ -743,13 +743,11 @@ fn parse_cc(
         return None;
     }
     if ch == 0 && (CC_VPOT..CC_VPOT + STRIPS as u8).contains(&cc) {
-        // Relative turn: 1..63 clockwise, 65..127 counter-clockwise.
-        let steps = if val >= 65 {
-            -i16::from(val - 64)
-        } else {
-            i16::from(val.min(63))
-        };
-        if steps == 0 {
+        // Relative turn: the low nibble is the magnitude, bit 6 the
+        // direction; five pan units per count. Higher bits are ignored.
+        let mag = i16::from(val & 0x0f) * 5;
+        let delta = if val & 0x40 != 0 { -mag } else { mag };
+        if delta == 0 {
             return Some(Vec::new());
         }
         let strip = (cc - CC_VPOT) as usize;
@@ -758,7 +756,7 @@ fn parse_cc(
             ChannelId::Output(i) => i,
             _ => nav.submix,
         };
-        return Some(vec![Message::MackiePanNudge(cid, out, steps * 2)]);
+        return Some(vec![Message::MackiePanNudge(cid, out, delta)]);
     }
     None
 }
@@ -923,15 +921,16 @@ pub fn loopback_note() -> [u8; 3] {
     note_on(LOOPBACK_CHANNEL, LOOPBACK_NOTE, LOOPBACK_VELOCITY)
 }
 
-/// VPOT ring: mode 0 (single dot), position 0..11 from the pan, and the
-/// center LED under the knob.
-pub fn vpot_ring(strip: usize, pan: i8, center: bool) -> [u8; 3] {
-    let pos = (((f32::from(pan) + 100.0) / 200.0) * 11.0).round().clamp(0.0, 11.0) as u8;
-    let mut val = pos;
-    if center {
-        val |= 0x40;
-    }
-    control_change(0, CC_VPOT_RING + strip as u8, val)
+/// The ring value of a pan: the single-dot position only,
+/// `trunc(pan/100*5 + 6)` in the low nibble (pan −100 → 1, 0 → 6,
+/// +100 → 11); no mode bits and no centre-detent bit.
+pub fn ring_value(pan: i8) -> u8 {
+    ((f32::from(pan) * 0.05 + 6.0) as i32 & 0x0f) as u8
+}
+
+/// VPOT ring message for one strip.
+pub fn vpot_ring(strip: usize, pan: i8) -> [u8; 3] {
+    control_change(0, CC_VPOT_RING + strip as u8, ring_value(pan))
 }
 
 /// Meter level in dB to the Mackie channel-pressure nibble.
@@ -1065,7 +1064,7 @@ pub fn refresh(input: &FeedbackInput, surface: &mut MackieSurface, out: &mut Vec
         led(NOTE_SOLO + i as u8, strip.solo, out);
         led(NOTE_SELECT + i as u8, strip.select, out);
         led(NOTE_REC + i as u8, strip.rec, out);
-        let ring = vpot_ring(i, strip.pan, strip.pan == 0);
+        let ring = vpot_ring(i, strip.pan);
         if surface.rings[i] != ring[2] {
             surface.rings[i] = ring[2];
             out.extend_from_slice(&ring);
@@ -1410,9 +1409,23 @@ mod tests {
     fn vpot_turn_is_a_relative_pan_nudge() {
         let mut nav = MackieNav::default();
         let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 1 }, &mut nav).unwrap();
-        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 2)));
+        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 5)));
         let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 65 }, &mut nav).unwrap();
-        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, -2)));
+        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, -5)));
+        // Only the low nibble counts: 0x11 turns like 0x01, 0x7f is −75.
+        let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x11 }, &mut nav).unwrap();
+        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, 5)));
+        let msgs = parse_ev(MidiEvent::Cc { ch: 0, cc: CC_VPOT, val: 0x7f }, &mut nav).unwrap();
+        assert!(matches!(msgs[0], Message::MackiePanNudge(ChannelId::Input(0), 0, -75)));
+    }
+
+    #[test]
+    fn the_ring_sends_only_the_single_dot_position() {
+        assert_eq!(vpot_ring(0, -100), control_change(0, CC_VPOT_RING, 1));
+        assert_eq!(vpot_ring(0, -20), control_change(0, CC_VPOT_RING, 5));
+        assert_eq!(vpot_ring(0, 0), control_change(0, CC_VPOT_RING, 6));
+        assert_eq!(vpot_ring(0, 20), control_change(0, CC_VPOT_RING, 7));
+        assert_eq!(vpot_ring(0, 100), control_change(0, CC_VPOT_RING, 11));
     }
 
     #[test]

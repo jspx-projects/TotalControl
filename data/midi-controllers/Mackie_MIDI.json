@@ -110,7 +110,7 @@
   "numeric": {
     "vpotturn": {
       "kind": "relative",
-      "encoding": "relative_7bit"
+      "encoding": "relative_low_nibble"
     },
     "jog": {
       "kind": "relative",

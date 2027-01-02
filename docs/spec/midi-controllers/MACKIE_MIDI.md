@@ -97,13 +97,15 @@ parser per remote.
 
 | Message direction | CC | Control | Values |
 |---|---|---|---|
-| → | `0x10`–`0x17`, ch 1 | VPOT turn 1–8 | 1–63 clockwise, 65–127 counter-clockwise |
-| ← | `0x30`–`0x37`, ch 1 | ring 1–8 | bit 6 centre LED, bits 5..4 mode, bits 3..0 position |
+| → | `0x10`–`0x17`, ch 1 | VPOT turn 1–8 | low nibble magnitude, bit 6 counter-clockwise |
+| ← | `0x30`–`0x37`, ch 1 | ring 1–8 | single-dot position 1–11 in the low nibble |
 | → | `0x3c`, ch 1 | jog wheel | relative, same encoding as a VPOT |
 | ← | `0x3c` | jog wheel LED | 127 on, 0 off |
 
-The ring uses mode 0, a single dot, with position 0–11 from the pan. The
-centre LED lights at pan 0.
+One VPOT detent count moves the pan by five units (`(value & 0x0f) * 5`,
+negated when bit 6 is set); bits 5 and 4 carry no magnitude.
+The ring value is `trunc(pan * 5 / 100 + 6) & 0x0f`: pan −100 → 1, 0 → 6,
++100 → 11. No mode bits and no centre-detent bit are sent.
 
 ## 5. Pitch bend
 
@@ -360,7 +362,7 @@ the search order are in
 | `port.devices` | 2 |
 | `controls` | strips, buttons, VPOTs, faders, the simple CC block |
 | `feedback` | `note`, `pitch_bend`, `cc`, `channel_pressure`, `sysex` |
-| `numeric` | `relative_7bit`, `absolute_7bit`, `absolute_14bit`, `ring_position`, `mackie_meter_nibble`, `ascii`, `constant` |
+| `numeric` | `relative_7bit`, `relative_low_nibble`, `absolute_7bit`, `absolute_14bit`, `ring_position`, `mackie_meter_nibble`, `ascii`, `constant` |
 | `options` | the options of §12 |
 | `extra.handshake` | `mackie` |
 | loopback | the `loopback` feedback entry, note `9f 7f 5a` on channel 16, every 500 ms |
@@ -372,3 +374,8 @@ the search order are in
 | open | Live-surface verification: handshake, LCD, meters and the option interactions |
 | open | Extender linking: several surface instances forming one block |
 | open | FX user presets via `B2`, `B3` `0C` |
+| open | VPOT aggregation: the reference holds detents in a signed-max cache flushed per poll; TotalControl applies each detent immediately |
+| open | LED flash: the reference sends velocity 1 for a muted strip while the main-mute source is off, and for a solo strip in one of its two solo branches; TotalControl sends velocity 127/0 only. The reference solo branch selector is fed by an unnamed model field |
+| open | Tri-state global LEDs: the reference sends velocity 0/1/127 for source values 0/1/other on the main-mute, Dim, main-solo, talkback, mono and speaker-B notes; TotalControl sends 127/0. The meaning of source values above 1 per note is open |
+| open | Meter wire law: the reference sends two strips per call rotating `+2 mod 8` as `[0xD0, nibble, strip]`, silent at or below −65 dB, with a level law that reaches nibble 12 between −18 and −1 dB and 13 above −1 dB; TotalControl sends all strips on change as `[0xD0, strip<<4\|nibble]` with its threshold table. Deciding evidence is a live surface capture |
+| open | Assignment CCs: on a full refresh the reference sends CC `0x3a` values `0x40`–`0x48` and CC `0x49` value `0x31+row`; TotalControl sends neither. The meanings need the Mackie LED map or a surface capture |

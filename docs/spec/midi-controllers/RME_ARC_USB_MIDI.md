@@ -223,15 +223,23 @@ settings table marks it, and the host ignores it when it arrives.
 |---|---|
 | Target | `main`, `phones1`–`phones4`, or `none` |
 | Step | `standard` or `fine` |
-| Standard step | 0.5 dB per step. The reference Default encoder function escalates 0.5/1.0/1.5/2.0/2.5/3.0 dB over consecutive steps (§12) |
-| Fine step | 0.1 dB |
+| Standard step | Position-dependent fader table: one detent moves one table entry from the current value's position. Spacings run 0.5 dB near 0 dB to 3.0 dB at −50 dB |
+| Fine step | 0.1 dB snap: the stepped value rounds to the nearest 0.1 dB |
 | Option `encoder_follows_selection` | the encoder changes the output selected in the mixer instead of the fixed target |
 
 The target is settable from a key bound to `encoder_target`. The encoder
 writes the target's volume through the ordinary volume message, so the GUI
 fader, the OSC path and the ARC stay in sync.
 
-Fractional steps accumulate, so a slow turn keeps its sub-step remainder.
+The encoder dispatch is stateless: the new value is a function of the
+current value, the signed detent count and the step law.
+The Default function uses the table.
+The 0.5 dB function snaps the stepped value to the nearest 0.5 dB.
+The target clamps to −65..+6 dB.
+The reference swaps the law while the host Shift key is held (Default
+and 0.5 dB functions use the 0.1 dB snap; the 0.1 dB function uses the
+0.5 dB snap). TotalControl surfaces carry no Shift signal, so the
+unshifted law applies (§12).
 
 ### 7.5 LED derivation
 
@@ -300,9 +308,9 @@ Another mode toggles the selection on each press.
 The encoder then steps the selected target.
 With no key selected the encoder steps the target of the Default
 Encoder Function slot.
-Code `-85` steps by 0.1 dB per detent.
-Code `-86` steps by 0.5 dB per detent.
-Another Volume Main code steps by the `encoder_step` option of §8.2.
+Code `-85` uses the 0.1 dB snap.
+Code `-86` uses the 0.5 dB snap.
+Another Volume Main or Volume Phones code uses the table (§7.4).
 
 Both LED paths derive from the stored assignments.
 Packed mode derives the packed LED mask from the assigned codes.
@@ -441,6 +449,6 @@ The vendor direction is native (packed) mode, not SysEx mode.
 
 | Status | Item |
 |---|---|
-| needs-capture | SysEx mode message format. The mode is a firmware option; the reference persists the choice and its dialog edits it, but no consumer of the flag exists in the reference binary |
-| open | Standard-step escalation: the reference Default encoder function escalates 0.5/1.0/1.5/2.0/2.5/3.0 dB over consecutive steps (§7.4); the counter law in the reference dispatch decides the implementation |
+| open | SysEx-only session selection: the reference option (the host counterpart of the firmware-7 SysEx-only unit mode) forces packed mode — selector `0x13` always, the `0x12` fallback unreachable, packed-proof timeout 120 polls. TotalControl sends no selector and keeps the option disabled |
+| open | Encoder Shift swap: the reference swaps the step law while the host Shift key is held (§7.4). TotalControl surfaces carry no Shift signal |
 | open | Blink output: the reference sends no blink pattern. Whether the unit renders a note-mode LED velocity as blink needs a unit capture |

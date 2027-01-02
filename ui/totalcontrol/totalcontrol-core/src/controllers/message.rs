@@ -19,6 +19,17 @@ pub enum GroupLink {
     Fader,
 }
 
+/// The step law an ARC encoder turn applies, from the reference encoder
+/// dispatch: the Default function walks a position-dependent fader
+/// table, the 0.5 dB and 0.1 dB functions snap the target to their grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EncoderStep {
+    /// Position-dependent fader table (Default function).
+    Table,
+    /// Snap the stepped value to the nearest multiple of the step.
+    Snap(f32),
+}
+
 /// One controller-surface action in model terms.
 #[derive(Debug, Clone)]
 pub enum SurfaceMessage {
@@ -52,7 +63,7 @@ pub enum SurfaceMessage {
     MackieAction(MackieAction),
     MackiePanNudge(ChannelId, usize, i16),
     MackieHandshake(usize, [u8; 4]),
-    EncoderNudge { target: String, db: f32 },
+    EncoderNudge { target: String, steps: i32, mode: EncoderStep },
     ExternalInput(bool),
     Dim(bool),
     SpeakerB(bool),
