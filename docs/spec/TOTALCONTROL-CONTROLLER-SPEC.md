@@ -305,11 +305,14 @@ Every option is one object. The order of the array is the order on screen.
 | `text`, `button` | `null` | nothing |
 
 A `radio` or `listbox` default outside its `choices` is rejected at load. A
-reset restores every entry to its `default`. Schema 1 renders one entry per
-row; the choices of a `radio` sit side by side on its row. A `text` entry is
-a heading. A `button` runs its behaviour and stores nothing. `help` and
-`break` are accepted and reserved: tooltips and multi-column rows are open
-items (§13).
+reset restores every entry to its `default`. Entries pack two per
+presentation row: a `break` entry starts a new row, a group change starts
+a new row under its group label, a `text` entry always stands alone as a
+heading, and the second entry stands in the row's peer stack under its
+own label. The choices of a `radio` sit side by side on its row. A
+`button` runs its behaviour and stores nothing. `help` is the entry's
+tooltip: it rides the entry's label, or the element itself where the
+element carries its label (a checkbox, a button).
 
 ### 4.7 Numeric encodings
 
@@ -828,7 +831,6 @@ action, a new state or a new behaviour.
 |---|---|
 | open | Whether the TUI gets the controller engine |
 | open | The layout text syntax, deferred from schema 1 |
-| open | Option tooltips (`help`) and multi-column rows (`break`) |
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |

@@ -23117,6 +23117,161 @@ fn push_group_label(
     ));
 }
 
+/// One buffered protocol-option entry awaiting its presentation
+/// row. Entries pack two per row (CONTROLLER-SPEC §4: `break`
+/// starts a new row before its entry); a text heading always
+/// stands alone. `help` is already attached at construction: a
+/// checkbox or button element carries its tooltip itself (a check
+/// row's own tooltip is never rendered), a labelled entry carries
+/// it as the row tip or the peer label's tip.
+enum PendingOpt<'a> {
+    Check {
+        elem: Element<'a, Message>,
+        width: f32,
+    },
+    Labelled {
+        label: String,
+        primary: crate::widgets::dialog::PrimaryDef<'a>,
+        dimmed: bool,
+        tip: Option<String>,
+    },
+}
+
+/// Flush buffered entries as one or two presentation rows: a pair
+/// shares a row (two checks as one full row, a labelled entry with
+/// the second entry in its peer stack), a single entry renders
+/// exactly as it did before multi-column rows.
+fn flush_pending_opts(
+    items: &mut Vec<crate::widgets::dialog::DialogItem<'static>>,
+    pending: Vec<PendingOpt<'static>>,
+    f: f32,
+) {
+    use crate::widgets::dialog::{DialogItem, PrimaryDef, RowDef};
+    if pending.is_empty() {
+        return;
+    }
+    let single = |entry: PendingOpt<'static>| -> RowDef<'static> {
+        match entry {
+            PendingOpt::Check { elem, .. } => RowDef::check(elem),
+            PendingOpt::Labelled {
+                label,
+                primary,
+                dimmed,
+                tip,
+            } => {
+                let mut row = RowDef::labelled(&label, primary);
+                if dimmed {
+                    row = row.label_dimmed();
+                }
+                match tip {
+                    Some(tip) => row.tip(&tip),
+                    None => row,
+                }
+            }
+        }
+    };
+    let mut iter = pending.into_iter();
+    let first = iter.next().expect("pending is non-empty");
+    let Some(second) = iter.next() else {
+        items.push(DialogItem::Row(single(first)));
+        return;
+    };
+    let gap = theme::SPACE_MD * f;
+    let row = match (first, second) {
+        // Two checkboxes: one full row, both labels carried by the
+        // checkbox elements themselves.
+        (
+            PendingOpt::Check { elem: a, width: aw },
+            PendingOpt::Check { elem: b, width: bw },
+        ) => RowDef::full(row![a, b].spacing(gap).into()).full_width(aw + gap + bw),
+        // Labelled first, checkbox second: the checkbox takes the
+        // peer stack as a pre-built element.
+        (
+            PendingOpt::Labelled {
+                label,
+                primary,
+                dimmed,
+                tip,
+            },
+            PendingOpt::Check { elem, width },
+        ) => {
+            let mut row = RowDef::labelled(&label, primary)
+                .peer(PrimaryDef::Elem { elem, width });
+            if dimmed {
+                row = row.label_dimmed();
+            }
+            match tip {
+                Some(tip) => row.tip(&tip),
+                None => row,
+            }
+        }
+        // Checkbox first, labelled second: the labelled entry takes
+        // the primary (its label stack is the row's own), the
+        // checkbox the peer. A button second (empty label: its
+        // caption is the button face) keeps definition order as one
+        // full row instead.
+        (
+            PendingOpt::Check { elem, width },
+            PendingOpt::Labelled {
+                label,
+                primary,
+                dimmed,
+                tip,
+            },
+        ) => {
+            if label.is_empty() {
+                let PrimaryDef::Elem { elem: btn, width: bw } = primary else {
+                    unreachable!("a button entry's primary is its element");
+                };
+                RowDef::full(row![elem, btn].spacing(gap).into()).full_width(width + gap + bw)
+            } else {
+                let mut row = RowDef::labelled(&label, primary)
+                    .peer(PrimaryDef::Elem { elem, width });
+                if dimmed {
+                    row = row.label_dimmed();
+                }
+                match tip {
+                    Some(tip) => row.tip(&tip),
+                    None => row,
+                }
+            }
+        }
+        // Two labelled entries: the second stands in the peer stack
+        // under its own label (a button second has none: its caption
+        // is the button face).
+        (
+            PendingOpt::Labelled {
+                label: la,
+                primary: pa,
+                dimmed: da,
+                tip: ta,
+            },
+            PendingOpt::Labelled {
+                label: lb,
+                primary: pb,
+                dimmed: db,
+                tip: tb,
+            },
+        ) => {
+            let mut row = RowDef::labelled(&la, pa);
+            row = if lb.is_empty() {
+                row.peer(pb)
+            } else {
+                row.peer_with_label(&lb, pb, tb.as_deref())
+            };
+            if da {
+                row = row.label_dimmed();
+            }
+            let _ = db;
+            match ta {
+                Some(tip) => row.tip(&tip),
+                None => row,
+            }
+        }
+    };
+    items.push(DialogItem::Row(row));
+}
+
 /// The option presentation and assignment table of one definition,
 /// as definition items (GUI-SPEC §16.11, levels 4-5).
 fn controller_options_items(
@@ -23133,12 +23288,16 @@ fn controller_options_items(
     let f = text_size / 14.0;
     let values = state.controller_settings.values_for_slot(slot, protocol_id);
     let mut items: Vec<DialogItem<'static>> = Vec::new();
+    let mut pending: Vec<PendingOpt<'static>> = Vec::new();
     let mut last_group: Option<String> = None;
     let mut group_label_seen = false;
     for opt in &map.options {
-        // A group change starts a plain group label.
+        // A group change starts a plain group label; the buffered
+        // row ends before it. `break` likewise starts a new row
+        // before its entry (CONTROLLER-SPEC §4).
         if let Some(group) = &opt.group {
             if last_group.as_deref() != Some(group.as_str()) {
+                flush_pending_opts(&mut items, std::mem::take(&mut pending), f);
                 let title = match group.as_str() {
                     "mapping" => "Mapping",
                     "keys" => "Keys",
@@ -23159,14 +23318,21 @@ fn controller_options_items(
         let enabled = midi_on && required_on;
         let protocol = protocol_id.to_string();
         let key = opt.key.clone();
+        if opt.break_row {
+            flush_pending_opts(&mut items, std::mem::take(&mut pending), f);
+        }
         match opt.form {
             Form::Text => {
-                items.push(DialogItem::Row(RowDef::full(
-                    text(opt.label.clone())
-                        .color(theme::text_primary())
-                        .size(text_size)
-                        .into(),
-                )));
+                flush_pending_opts(&mut items, std::mem::take(&mut pending), f);
+                let heading: Element<'static, Message> = text(opt.label.clone())
+                    .color(theme::text_primary())
+                    .size(text_size)
+                    .into();
+                let heading = match &opt.help {
+                    Some(help) => strip::hint_at(heading, help.clone(), f, text_size),
+                    None => heading,
+                };
+                items.push(DialogItem::Row(RowDef::full(heading)));
             }
             Form::Checkbox => {
                 let current = map.option_bool(&values, &opt.key);
@@ -23184,7 +23350,14 @@ fn controller_options_items(
                     };
                     cb = cb.on_toggle(move |_| msg.clone());
                 }
-                items.push(DialogItem::Row(RowDef::check(cb.into())));
+                let elem: Element<'static, Message> = cb.into();
+                let elem = match &opt.help {
+                    Some(help) => strip::hint_at(elem, help.clone(), f, text_size),
+                    None => elem,
+                };
+                let width =
+                    crate::widgets::dialog::text_width(&opt.label, text_size) + 30.0 * f;
+                pending.push(PendingOpt::Check { elem, width });
             }
             Form::Radio => {
                 let current = map.option_choice(&values, &opt.key);
@@ -23219,17 +23392,15 @@ fn controller_options_items(
                         );
                     }
                 }
-                let mut radio_row = RowDef::labelled(
-                    &opt.label,
-                    PrimaryDef::Elem {
+                pending.push(PendingOpt::Labelled {
+                    label: opt.label.clone(),
+                    primary: PrimaryDef::Elem {
                         elem: r.into(),
                         width: width.max(1.0),
                     },
-                );
-                if !enabled {
-                    radio_row = radio_row.label_dimmed();
-                }
-                items.push(DialogItem::Row(radio_row));
+                    dimmed: !enabled,
+                    tip: opt.help.clone(),
+                });
             }
             Form::Listbox => {
                 let current = map.option_choice(&values, &opt.key);
@@ -23246,9 +23417,9 @@ fn controller_options_items(
                     .collect();
                 let labels: Vec<String> = pairs.iter().map(|(l, _)| l.clone()).collect();
                 let id = arc_pick_id(&format!("midi:{protocol}:{key}"));
-                items.push(DialogItem::Row(RowDef::labelled(
-                    &opt.label,
-                    PrimaryDef::Pick(PickDef {
+                pending.push(PendingOpt::Labelled {
+                    label: opt.label.clone(),
+                    primary: PrimaryDef::Pick(PickDef {
                         id,
                         choices: labels,
                         selected: current_label,
@@ -23267,7 +23438,9 @@ fn controller_options_items(
                             }
                         }),
                     }),
-                )));
+                    dimmed: false,
+                    tip: opt.help.clone(),
+                });
             }
             Form::Button => {
                 let msg = Message::ResetControllerKeys(slot, protocol.clone());
@@ -23277,16 +23450,29 @@ fn controller_options_items(
                 let b = if enabled { b.on_press(msg) } else { b };
                 let w = crate::widgets::dialog::text_width(&opt.label, text_size)
                     + 2.0 * theme::SPACE_LG * f;
-                items.push(DialogItem::Row(RowDef::labelled(
-                    "",
-                    PrimaryDef::Elem {
-                        elem: b.into(),
+                let elem: Element<'static, Message> = b.into();
+                // The button's caption is its label, so its tooltip
+                // rides the button element itself.
+                let elem = match &opt.help {
+                    Some(help) => strip::hint_at(elem, help.clone(), f, text_size),
+                    None => elem,
+                };
+                pending.push(PendingOpt::Labelled {
+                    label: String::new(),
+                    primary: PrimaryDef::Elem {
+                        elem,
                         width: w.max(1.0),
                     },
-                )));
+                    dimmed: false,
+                    tip: None,
+                });
             }
         }
+        if pending.len() >= 2 {
+            flush_pending_opts(&mut items, std::mem::take(&mut pending), f);
+        }
     }
+    flush_pending_opts(&mut items, std::mem::take(&mut pending), f);
 
     // The assignment table: one action picker per assignable control.
     if let Some(assignment) = &map.assignment {

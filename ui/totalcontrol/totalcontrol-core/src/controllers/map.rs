@@ -301,15 +301,14 @@ pub enum Form {
 pub struct OptionEntry {
     pub key: String,
     pub label: String,
-    /// Tooltip text; schema 1 rendering shows the label only.
-    #[allow(dead_code)]
+    /// Tooltip text shown on the entry's label or control.
     #[serde(default)]
     pub help: Option<String>,
     pub form: Form,
     #[serde(default)]
     pub group: Option<String>,
-    /// Row break; schema 1 renders one entry per row.
-    #[allow(dead_code)]
+    /// Start a new presentation row before this entry; entries
+    /// otherwise pack two per row.
     #[serde(default, rename = "break")]
     pub break_row: bool,
     #[serde(default)]

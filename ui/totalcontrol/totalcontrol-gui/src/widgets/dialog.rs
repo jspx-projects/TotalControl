@@ -563,6 +563,13 @@ pub struct RowDef<'a> {
     pub tip: Option<String>,
     pub primary: RowPrimary<'a>,
     pub peer: Option<PrimaryDef<'a>>,
+    /// The peer's own label, standing before its control in the
+    /// peer stack (a second labelled entry sharing this row). Its
+    /// width counts into the peer stack; the control keeps the
+    /// peer-stack width law on its own measured width.
+    pub peer_label: Option<String>,
+    /// Tooltip on the peer label, like `tip` on the primary label.
+    pub peer_tip: Option<String>,
     pub attached: Vec<Attached<'a>>,
     /// The primary listbox spans the first and second stacks.
     pub span: bool,
@@ -585,6 +592,8 @@ impl<'a> RowDef<'a> {
             tip: None,
             primary: RowPrimary::Field(primary),
             peer: None,
+            peer_label: None,
+            peer_tip: None,
             attached: Vec::new(),
             span: false,
             label_above: false,
@@ -599,6 +608,8 @@ impl<'a> RowDef<'a> {
             tip: None,
             primary: RowPrimary::Check(elem),
             peer: None,
+            peer_label: None,
+            peer_tip: None,
             attached: Vec::new(),
             span: false,
             label_above: false,
@@ -613,6 +624,8 @@ impl<'a> RowDef<'a> {
             tip: None,
             primary: RowPrimary::Full(elem),
             peer: None,
+            peer_label: None,
+            peer_tip: None,
             attached: Vec::new(),
             span: false,
             label_above: false,
@@ -627,6 +640,22 @@ impl<'a> RowDef<'a> {
     }
 
     pub fn peer(mut self, peer: PrimaryDef<'a>) -> Self {
+        self.peer = Some(peer);
+        self
+    }
+
+    /// Attach a peer that carries its own label (and optional
+    /// tooltip): the label stands before the peer control in the
+    /// peer stack, so a second labelled entry can share this row
+    /// without losing its label.
+    pub fn peer_with_label(
+        mut self,
+        label: &str,
+        peer: PrimaryDef<'a>,
+        tip: Option<&str>,
+    ) -> Self {
+        self.peer_label = Some(label.to_string());
+        self.peer_tip = tip.map(str::to_string);
         self.peer = Some(peer);
         self
     }
@@ -811,7 +840,14 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
                     }
                     if let Some(peer) = &row.peer {
                         let peer_w = peer.measured_width(text_size);
-                        stacks.peer_w = stacks.peer_w.max(peer_w);
+                        // The peer stack carries the peer's label
+                        // and its gap too; the listbox width law
+                        // below still measures the control alone.
+                        let stack_w = match &row.peer_label {
+                            Some(label) => peer_w + text_width(label, text_size) + gap,
+                            None => peer_w,
+                        };
+                        stacks.peer_w = stacks.peer_w.max(stack_w);
                         if matches!(peer, PrimaryDef::Pick(_)) {
                             stacks.peer_pick_w = stacks.peer_pick_w.max(peer_w);
                         }
@@ -950,6 +986,27 @@ fn render_row<'a>(
                 };
                 let spacer = (base - group_w).max(0.0) + gap;
                 cells.push(Space_width(spacer));
+                if let Some(peer_label) = row.peer_label.clone() {
+                    let peer_label_color =
+                        if matches!(&peer, PrimaryDef::Pick(pick) if !pick.enabled) {
+                            theme::disabled_text()
+                        } else {
+                            theme::text_primary()
+                        };
+                    let peer_label_elem: Element<'a, Message> =
+                        text(peer_label).color(peer_label_color).size(text_size).into();
+                    let peer_label_elem = match &row.peer_tip {
+                        Some(tip) => strip::hint_at(
+                            peer_label_elem,
+                            tip.clone(),
+                            text_size / 14.0,
+                            text_size,
+                        ),
+                        None => peer_label_elem,
+                    };
+                    cells.push(peer_label_elem);
+                    cells.push(Space_width(gap));
+                }
                 let is_pick = matches!(peer, PrimaryDef::Pick(_));
                 cells.push(peer.build(
                     stacks.peer_build_width(is_pick, peer_w),
@@ -2245,5 +2302,27 @@ mod tests {
         assert_eq!(stacks.peer_pick_w, pw(&["a longer peer entry"]));
         assert_eq!(stacks.peer_build_width(true, pw(&["y"])), stacks.peer_pick_w);
         assert_eq!(stacks.peer_build_width(false, 300.0), 300.0);
+    }
+
+    #[test]
+    fn a_peer_label_counts_into_the_peer_stack_not_the_pick_width() {
+        let sections = vec![DialogSection::new(
+            "S",
+            vec![DialogItem::Row(
+                RowDef::labelled("A", test_pick(1, &["x"])).peer_with_label(
+                    "Peer label",
+                    test_pick(2, &["y"]),
+                    None,
+                ),
+            )],
+        )];
+        let stacks = compute_stacks(&sections, 14.0);
+        let gap = Stacks::stack_gap(14.0);
+        assert_eq!(
+            stacks.peer_w,
+            pw(&["y"]) + text_width("Peer label", 14.0) + gap
+        );
+        assert_eq!(stacks.peer_pick_w, pw(&["y"]));
+        assert_eq!(stacks.peer_build_width(true, pw(&["y"])), pw(&["y"]));
     }
 }
