@@ -44,7 +44,7 @@ in their options, not in their machinery.
 | controller | device | A human interface that sends messages to TotalControl and receives feedback. |
 | hosting domain | executor + store | The process that runs a controller instance and the store that keeps its configuration. Ownership follows the attachment host (§2.1). |
 | device domain | TCS | The unit's own MIDI ports and the device-hosted ARC key channel. TCS runs these instances. |
-| host domain | TCS or one GUI | The USB MIDI ports of a host machine, including an ARC USB on it. TCS runs them on the TCS host; a GUI runs them on its own host only when its TCS is remote or absent (§2.1). |
+| host domain | one GUI | The USB MIDI ports of a host machine, including an ARC USB on it. The GUI on that host runs them, whether its TCS is on the same host or remote (§2.1). |
 | network domain | TCS | The OSC listeners. TCS binds the sockets and runs them with or without a GUI (§2.1). |
 | transport domain | TCS | The MIDI bridge between the unit's DIN ports and host CC. TCS runs it (§2.1). |
 | controller slot | one of eight slots | One dialog column: MIDI Controller 1..4 or OSC Controller 1..4 (§9.1). A slot is bound to one instance of its domain. |
@@ -113,6 +113,20 @@ with the controller's feedback writes on DIN out. A DIN port with no
 controller configured is not opened by TCS; host software uses it
 directly. Whether the configured case forwards in addition to executing
 is the open item in §13.
+
+The unit firmware can execute a Mackie surface on DIN itself. The
+standalone-MIDI gate enables that firmware execution. Gate on: the unit
+interprets the Mackie subset and the channel-1 notes at DIN and sends
+LED/display feedback and notes, with no host software interpreting.
+Gate off: DIN input reaches the host only, and host software executes
+it. The gate is a device word (UCX `0x3d43`, products 6 and 10;
+[`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md)).
+The unit menu (`Options, Hardware/Diagnosis, Standalone MIDI`) and a
+host write set the same word. The reference persists it as
+`DeviceSettings/StandAloneMidi` and flushes it on change. TotalControl
+does not write it yet. Whether DIN input still forwards to the host
+while the gate is on, so one surface would execute twice, is the open
+item in §13.
 
 One GUI runs per host. Several GUIs may connect to one TCS, each on a
 different host. Their controllers attach to different hosts, so ownership
@@ -702,7 +716,7 @@ the slot bits and the assigned colours to their state at open time.
 | Data | Where | Why |
 |---|---|---|
 | Device-domain ports: enable, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | the device domain runs in TCS (§2.1) |
-| TCS-host USB MIDI and ARC USB: enable, per-device in/out and protocol, option values, assignments | TCS settings | TCS owns its own host's controllers (§2.1) |
+| Host USB MIDI and ARC USB on the TCS host: enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | the GUI on that host runs its host domain (§2.1) |
 | GUI-owned USB MIDI and ARC USB (a remote or standalone GUI's own host): enable, per-device in/out and protocol, option values, assignments | that GUI's GUI config | that GUI owns its own host's controllers (§2.1) |
 | OSC listeners: enable, dialect, ports, feedback destination | TCS settings | OSC is a TCS network service (§2.1) |
 | Visibility mask, controller slot bits | that GUI's workspace view | GUI-local presentation state (§9.1) |
@@ -771,6 +785,7 @@ action, a new state or a new behaviour.
 | open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
 | open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
+| open | Standalone-MIDI gate forwarding (§2.1): with the firmware gate on, DIN Mackie input executes in the unit and must not also execute in TCS. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present or absent on the host port, and a fader move from the surface moves the mixer once or twice. The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |
 
 ## 14. Code map
 
