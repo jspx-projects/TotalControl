@@ -176,8 +176,12 @@ fn main() -> iced::Result {
         return Ok(());
     }
     // One TotalControl per session: a second launch asks the first to show its
-    // window (it may be hidden in the tray) and leaves.
-    if matches!(tray::claim(mock), tray::Instance::Secondary) {
+    // window (or hide it when `--minimized`) and leaves.
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+    if matches!(
+        tray::claim(mock, start_minimized),
+        tray::Instance::Secondary
+    ) {
         eprintln!("TotalControl is already running: asked it to show its window.");
         return Ok(());
     }
@@ -200,7 +204,10 @@ fn main() -> iced::Result {
             window_visible: true,
             dim: false,
         });
-    let start_hidden = tray_active && args.iter().any(|a| a == "--minimized");
+    // Starting hidden needs a way back: the tray icon, or the
+    // supervisor-owned lifetime of a served-by GUI, whose window the
+    // single-instance socket and the tray checkbox bring back.
+    let start_hidden = start_minimized && (tray_active || served_by);
 
     // A daemon, not a plain application: the window is opened and closed by
     // the app. Hiding it in the tray means closing it while the process

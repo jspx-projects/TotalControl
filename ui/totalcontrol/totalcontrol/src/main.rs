@@ -478,6 +478,12 @@ struct GuiChild {
     pid: u32,
     reaper: std::thread::JoinHandle<()>,
     exited: Arc<AtomicBool>,
+    /// Whether the child exited with a success status. A secondary
+    /// launch against an already-running GUI exits successfully at
+    /// once; the supervisor reads that as externally owned, not as a
+    /// crash of its own child.
+    exited_ok: Arc<AtomicBool>,
+    spawned: Instant,
 }
 
 /// Launch the same-host GUI as a child of this server process.
@@ -486,15 +492,20 @@ struct GuiChild {
 /// process is gone, however it dies. `PR_SET_PDEATHSIG` covers the window
 /// before the GUI's own watchdog starts, and the reaper thread owns the
 /// `Child` so the GUI is waited for on every path (no zombies).
-fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
-    let exe = gui_exe()?;
-    let link = totalcontrol::link::socket_path(simulated)?;
+fn spawn_gui_child(simulated: bool, minimized: bool) -> Result<GuiChild, String> {
+    let exe = gui_exe().ok_or_else(|| "cannot find the GUI binary".to_string())?;
+    let link = totalcontrol::link::socket_path(simulated)
+        .ok_or_else(|| "no runtime directory for the GUI link".to_string())?;
     let mut command = std::process::Command::new(&exe);
     command
         .arg("--connect")
         .arg(link.as_os_str())
         .arg("--served-by")
-        .arg(std::process::id().to_string())
+        .arg(std::process::id().to_string());
+    if minimized {
+        command.arg("--minimized");
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         // The GUI's stderr is the server's log: its traces and panics
@@ -513,28 +524,31 @@ fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
             Ok(())
         });
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("cannot start the GUI: {error}");
-            return None;
-        }
-    };
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start the GUI: {error}"))?;
     let pid = child.id();
     let exited = Arc::new(AtomicBool::new(false));
+    let exited_ok = Arc::new(AtomicBool::new(false));
     let exited_flag = Arc::clone(&exited);
+    let ok_flag = Arc::clone(&exited_ok);
     let reaper = std::thread::spawn(move || {
         match child.wait() {
-            Ok(status) => info!("GUI child exited: {status}"),
+            Ok(status) => {
+                info!("GUI child exited: {status}");
+                ok_flag.store(status.success(), Ordering::SeqCst);
+            }
             Err(error) => eprintln!("GUI child wait failed: {error}"),
         }
         exited_flag.store(true, Ordering::SeqCst);
     });
     info!("launched GUI child {pid}");
-    Some(GuiChild {
+    Ok(GuiChild {
         pid,
         reaper,
         exited,
+        exited_ok,
+        spawned: Instant::now(),
     })
 }
 
@@ -608,29 +622,54 @@ fn stop_gui_child(gui: GuiChild) {
     let _ = gui.reaper.join();
 }
 
-/// Whether the served unit is a new adoption since the last automatic
-/// GUI launch: a name is served and it differs from the name last
-/// launched for. Closing the GUI does not retrigger on the same adoption;
-/// the next adoption (release, switch, replug) does.
-fn adoption_is_new(current: &str, last_launched_for: &str) -> bool {
-    !current.is_empty() && current != last_launched_for
+/// Backoff between GUI launch attempts after a spawn failure or a
+/// crashed child. A new adoption launches at once; the same adoption
+/// waits out the backoff so a missing binary cannot spin the supervisor.
+const GUI_RELAUNCH_BACKOFF: Duration = Duration::from_secs(5);
+
+/// Whether an exited GUI child was a secondary launch against an
+/// already-running GUI: a successful exit within two seconds of spawn.
+/// Any other exit is the supervisor's own child ending.
+fn gui_exit_is_secondary(exited_ok: bool, age: Duration) -> bool {
+    exited_ok && age < Duration::from_secs(2)
 }
 
-/// Own the same-host GUI's automatic lifetime. Launches it on every new
-/// device adoption and while a startup mismatch question pends (never
-/// while waiting with no device), notices when the user closes it, and
-/// stops it on server shutdown. A manually launched
-/// GUI (tray checkbox, another terminal, another host) is untouched: if
-/// one is already running, the automatic spawn is a show request to it
-/// via its single-instance socket and exits immediately.
+/// Whether a launch attempt is due for `current`: never with nothing
+/// served, at once for a new adoption, otherwise once the backoff since
+/// the last failed or crashed attempt has elapsed.
+fn gui_relaunch_due(attempt_for: &str, current: &str, next_attempt: Instant, now: Instant) -> bool {
+    !current.is_empty() && (attempt_for != current || now >= next_attempt)
+}
+
+/// Own the same-host GUI's lifetime. The GUI process runs for as long
+/// as this server runs on this host: the supervisor launches it on
+/// every new device adoption and while a startup mismatch question
+/// pends (never while waiting with no device), relaunches it with
+/// backoff when its own child ends or a launch fails, and stops it on
+/// server shutdown. The persisted show preference governs the window
+/// only: off launches the child minimized, and a pending mismatch
+/// always shows the window. A manually launched GUI is untouched:
+/// a launch against one is a show or hide request to it via its
+/// single-instance socket, the secondary exits successfully at once,
+/// and that adoption then stays externally owned. Launch failures and
+/// crashes are reported in `gui_error` for the tray popup.
 fn spawn_gui_supervisor(
     served: Arc<RwLock<Device>>,
     mismatch: Arc<MismatchSlot>,
     simulated: bool,
+    gui_error: Arc<Mutex<Option<String>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut gui: Option<GuiChild> = None;
-        let mut last_launched_for = String::new();
+        let mut attempt_for = String::new();
+        let mut externally_owned_for = String::new();
+        let mut shown_for: Option<String> = None;
+        let mut next_attempt = Instant::now();
+        let report = |gui_error: &Arc<Mutex<Option<String>>>, text: Option<String>| {
+            if let Ok(mut slot) = gui_error.lock() {
+                *slot = text;
+            }
+        };
         loop {
             if SHUTDOWN.load(Ordering::SeqCst) {
                 if let Some(gui) = gui.take() {
@@ -638,11 +677,24 @@ fn spawn_gui_supervisor(
                 }
                 return;
             }
-            if let Some(child) = &gui {
+            if let Some(child) = gui.as_ref() {
                 if child.exited.load(Ordering::SeqCst) {
-                    // The reaper has collected it; drop the handle. The
-                    // same adoption does not relaunch it.
-                    gui = None;
+                    let secondary = gui_exit_is_secondary(
+                        child.exited_ok.load(Ordering::SeqCst),
+                        child.spawned.elapsed(),
+                    );
+                    let done = gui.take().expect("child present");
+                    drop(done);
+                    if secondary {
+                        externally_owned_for = attempt_for.clone();
+                        report(&gui_error, None);
+                    } else {
+                        report(
+                            &gui_error,
+                            Some("the GUI process ended; restarting it".to_string()),
+                        );
+                        next_attempt = Instant::now() + GUI_RELAUNCH_BACKOFF;
+                    }
                 }
             }
             // The launch key is the served unit, or the pending mismatch
@@ -655,28 +707,46 @@ fn spawn_gui_supervisor(
                 .read()
                 .map(|device| device.name.clone())
                 .unwrap_or_default();
+            let pending_key = mismatch
+                .current()
+                .map(|pending| format!("mismatch:{}", pending.unit_key));
             if current.is_empty() {
-                if let Some(pending) = mismatch.current() {
-                    current = format!("mismatch:{}", pending.unit_key);
+                if let Some(key) = &pending_key {
+                    current = key.clone();
                 }
             }
-            if adoption_is_new(&current, &last_launched_for)
-                && totalcontrol_core::tray_config::run_gui_enabled(
-                    &totalcontrol_core::tray_config::load(),
-                )
-            {
-                // One attempt per adoption, even if the binary is
-                // missing: the tray launch remains available either way.
-                // The tray's persisted GUI choice gates the spawn:
-                // off means this start stays without a GUI.
-                last_launched_for = current;
-                if let Some(child) = spawn_gui_child(simulated) {
-                    if gui.is_none() {
-                        gui = Some(child);
+            // A mismatch that pends while the GUI already runs hidden
+            // shows its window once, through a secondary launch.
+            if let Some(key) = &pending_key {
+                if shown_for.as_deref() != Some(key.as_str()) {
+                    shown_for = Some(key.clone());
+                    if gui.is_some() || externally_owned_for == *key {
+                        if let Ok(child) = spawn_gui_child(simulated, false) {
+                            drop(child);
+                        }
                     }
-                    // A GUI is already running: this spawn was a show
-                    // request and exits at once; its detached reaper
-                    // thread still waits for it.
+                }
+            } else {
+                shown_for = None;
+            }
+            let due = gui.is_none()
+                && externally_owned_for != current
+                && gui_relaunch_due(&attempt_for, &current, next_attempt, Instant::now());
+            if due {
+                let show = totalcontrol_core::tray_config::show_gui_enabled(
+                    &totalcontrol_core::tray_config::load(),
+                );
+                let minimized = !show && pending_key.is_none();
+                attempt_for = current.clone();
+                match spawn_gui_child(simulated, minimized) {
+                    Ok(child) => {
+                        gui = Some(child);
+                        report(&gui_error, None);
+                    }
+                    Err(error) => {
+                        report(&gui_error, Some(error));
+                        next_attempt = Instant::now() + GUI_RELAUNCH_BACKOFF;
+                    }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -3247,6 +3317,9 @@ fn main() {
     // The source-rate lock follows the active playback source. It runs for a
     // served device; a captured-state server never touches the host graph.
     let sync_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // The latest same-host GUI launch or crash problem, reported to
+    // the tray popup beside the sync error.
+    let gui_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let initial_error: Option<String> = None;
     let opened = if is_fireface {
         // The supervisor opens the first candidate after the settings and
@@ -3420,6 +3493,7 @@ fn main() {
         Arc::clone(&mismatch),
         Arc::clone(&tcs_settings),
         Arc::clone(&sync_error),
+        Arc::clone(&gui_error),
         Arc::clone(&link_writers),
         config.core.as_deref() == Some("mock"),
     );
@@ -3534,10 +3608,12 @@ fn main() {
         }
     });
 
-    // The same-host GUI is this server's child, launched automatically
-    // when the first unit is served and never relaunched automatically
-    // after the user closes it. A manually started GUI (another host, or
-    // a second terminal) is a pure client and is never spawned from here.
+    // The same-host GUI is this server's child for the server's whole
+    // life: launched when a unit is served, relaunched with backoff
+    // after a crash, stopped on shutdown. Its window visibility is the
+    // tray's persisted show preference, not its lifetime. A manually
+    // started GUI (another host, or a second terminal) is a pure
+    // client and is never spawned from here.
     let gui_supervisor = if gui_disabled(&config) {
         None
     } else {
@@ -3545,6 +3621,7 @@ fn main() {
             Arc::clone(&served),
             Arc::clone(&mismatch),
             config.core.as_deref() == Some("mock"),
+            Arc::clone(&gui_error),
         ))
     };
 
@@ -4090,18 +4167,39 @@ mod presence_tests {
     }
 
     #[test]
-    fn the_gui_auto_launches_on_every_new_adoption() {
-        use super::adoption_is_new;
+    fn the_gui_relaunch_waits_out_the_backoff_on_the_same_adoption() {
+        use super::{gui_exit_is_secondary, gui_relaunch_due};
+        use std::time::{Duration, Instant};
         // No device served: never automatic.
-        assert!(!adoption_is_new("", ""));
-        assert!(!adoption_is_new("", "Fireface UCX (1)"));
-        // First adoption launches; the same adoption never relaunches,
-        // even after the user closes the GUI.
-        assert!(adoption_is_new("Fireface UCX (1)", ""));
-        assert!(!adoption_is_new("Fireface UCX (1)", "Fireface UCX (1)"));
-        // A switch or replug is a new adoption and launches again.
-        assert!(adoption_is_new("Fireface UC (1)", "Fireface UCX (1)"));
-        assert!(adoption_is_new("Fireface UCX (1)", "Fireface UC (1)"));
+        let now = Instant::now();
+        assert!(!gui_relaunch_due("", "", now, now));
+        assert!(!gui_relaunch_due("Fireface UCX (1)", "", now, now));
+        // A new adoption launches at once; the same adoption waits for
+        // the backoff, then relaunches its crashed child.
+        assert!(gui_relaunch_due("", "Fireface UCX (1)", now, now));
+        assert!(!gui_relaunch_due(
+            "Fireface UCX (1)",
+            "Fireface UCX (1)",
+            now + Duration::from_secs(5),
+            now
+        ));
+        assert!(gui_relaunch_due(
+            "Fireface UCX (1)",
+            "Fireface UCX (1)",
+            now,
+            now
+        ));
+        assert!(gui_relaunch_due(
+            "Fireface UCX (1)",
+            "Fireface UC (1)",
+            now + Duration::from_secs(5),
+            now
+        ));
+        // A successful exit within two seconds is a secondary launch
+        // against a running GUI; anything else is the owned child.
+        assert!(gui_exit_is_secondary(true, Duration::from_millis(200)));
+        assert!(!gui_exit_is_secondary(true, Duration::from_secs(30)));
+        assert!(!gui_exit_is_secondary(false, Duration::from_millis(200)));
     }
 
     #[test]

@@ -102,6 +102,7 @@ pub fn serve(
     mismatch: Arc<MismatchSlot>,
     settings: Arc<Mutex<TcsSettings>>,
     sync_error: Arc<Mutex<Option<String>>>,
+    gui_error: Arc<Mutex<Option<String>>>,
     writers: crate::link::Writers,
     simulated: bool,
 ) {
@@ -143,6 +144,7 @@ pub fn serve(
                 let mismatch = Arc::clone(&mismatch);
                 let settings = Arc::clone(&settings);
                 let sync_error = Arc::clone(&sync_error);
+                let gui_error = Arc::clone(&gui_error);
                 let writers = Arc::clone(&writers);
                 std::thread::Builder::new()
                     .name("totalcontrol-settings-request".into())
@@ -158,6 +160,7 @@ pub fn serve(
                             &mismatch,
                             &settings,
                             &sync_error,
+                            &gui_error,
                             &writers,
                         );
                     })
@@ -180,6 +183,7 @@ fn answer(
     mismatch: &Arc<MismatchSlot>,
     settings: &Arc<Mutex<TcsSettings>>,
     sync_error: &Arc<Mutex<Option<String>>>,
+    gui_error: &Arc<Mutex<Option<String>>>,
     writers: &crate::link::Writers,
 ) {
     let mut reader = BufReader::new(&stream);
@@ -198,6 +202,7 @@ fn answer(
         mismatch,
         settings,
         sync_error,
+        gui_error,
         writers,
     );
     let mut stream = stream;
@@ -672,6 +677,7 @@ fn respond(
     mismatch: &Arc<MismatchSlot>,
     settings: &Arc<Mutex<TcsSettings>>,
     sync_error: &Arc<Mutex<Option<String>>>,
+    gui_error: &Arc<Mutex<Option<String>>>,
     writers: &crate::link::Writers,
 ) -> Value {
     let request: Value = match serde_json::from_str(line) {
@@ -837,6 +843,9 @@ fn respond(
         if let Some(error) = sync_error.lock().ok().and_then(|error| error.clone()) {
             map.insert("sync_error".into(), json!(error));
         }
+        if let Some(error) = gui_error.lock().ok().and_then(|error| error.clone()) {
+            map.insert("gui_error".into(), json!(error));
+        }
         if let Ok(state) = settings.lock() {
             map.insert(
                 "engine".into(),
@@ -985,6 +994,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(*calls.lock().unwrap(), vec!["uc".to_string()]);
@@ -1010,6 +1020,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
@@ -1033,6 +1044,7 @@ mod tests {
             &last_error(),
             &mismatch(),
             &tcs_settings(),
+            &sync_error(),
             &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
@@ -1062,6 +1074,7 @@ mod tests {
             &last_error(),
             &mismatch(),
             &tcs_settings(),
+            &sync_error(),
             &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
@@ -1097,6 +1110,7 @@ mod tests {
             &slot,
             &tcs_settings(),
             &sync_error(),
+            &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
@@ -1116,6 +1130,7 @@ mod tests {
             &last_error(),
             &slot,
             &tcs_settings(),
+            &sync_error(),
             &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
@@ -1191,6 +1206,7 @@ mod tests {
             &slot,
             &settings,
             &sync_error(),
+            &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(true));
@@ -1217,6 +1233,7 @@ mod tests {
             &last_error(),
             &mismatch(),
             &tcs_settings(),
+            &sync_error(),
             &sync_error(),
             &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );

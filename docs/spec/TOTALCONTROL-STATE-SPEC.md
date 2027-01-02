@@ -468,6 +468,7 @@ carries:
 |---|---|
 | Autostart | Start TotalControl with the session, hidden in the tray |
 | Keep in tray | Keep the tray process running when its window closes |
+| Show GUI | Whether the same-host GUI window shows. The GUI process runs while TCS runs on this host either way; this preference governs the window only. Default on. A stored `run_gui` value from an older tray config folds into this preference on load and is dropped on the next save |
 | Last requested unit | A hint for the unit the tray last asked TotalControl to serve |
 
 The last requested unit is not authoritative. TCS settings own the selected

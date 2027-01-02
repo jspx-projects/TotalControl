@@ -3916,13 +3916,13 @@ The DEVICES section lists every present supported unit.
 ### 16.4 Remote and mixer
 
 Remote shows the listening endpoint and the connected client addresses, with a
-copy action. Mixer GUI is a `Run TotalControl GUI` checkbox. The checkbox is
-live state, not a preference: checked while a GUI process runs (visible or
-minimized), empty when none runs. Checking it launches the GUI or shows the
-running one's window; unchecking hides the window, which closes the GUI in
-link mode. A launched GUI is a pure client: it neither starts nor stops the
-server. The same-host GUI the server launches needs no tray action. A checkbox
-draws its box before its label.
+copy action. Mixer GUI is a `Show TotalControl GUI` checkbox bound to the persisted
+Show GUI preference (STATE-SPEC §7.3, default on). Checking it saves the choice on
+and launches the GUI or shows the running one's window; unchecking saves the choice
+off and hides the GUI window. The choice governs visibility only: the same-host GUI
+process runs for the server's lifetime on this host regardless of it. A launched GUI
+is a pure client: it neither starts nor stops the server. A checkbox draws its box
+before its label.
 
 ### 16.5 Top-right controls
 
@@ -3945,7 +3945,7 @@ choice, a submenu or the state line.
 
 The menu does not carry Start, Stop or Rescan. The tray starts TCS once at
 startup and on a unit selection; a TCS that exited stays stopped until the
-user acts. The popup body's mixer checkbox launches, shows or hides the GUI.
+user acts. The popup body's mixer checkbox launches, shows or hides the GUI window.
 
 ### 16.7 About
 

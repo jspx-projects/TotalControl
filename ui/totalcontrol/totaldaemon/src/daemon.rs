@@ -94,6 +94,8 @@ pub struct Running {
     pub remote: RemoteInfo,
     /// A post-write difference the server still reports.
     pub sync_error: Option<String>,
+    /// A same-host GUI launch or crash problem the server reports.
+    pub gui_error: Option<String>,
     /// The server is a mock.  A mock never owns the hardware settings socket,
     /// so this is a defensive marker rather than a normal state.
     pub simulated: bool,
@@ -260,6 +262,15 @@ impl RunState {
         }
     }
 
+    /// A same-host GUI problem the server still reports.
+    pub fn gui_warning(&self) -> Option<&str> {
+        match self {
+            Self::Running(running) => running.gui_error.as_deref(),
+            Self::Mismatch { .. } | Self::NoDevice { .. } => None,
+            _ => None,
+        }
+    }
+
     /// The state word, then the identity or the reason, on one line.
     pub fn status_line(&self) -> String {
         if let Some(identity) = self.identity() {
@@ -308,6 +319,8 @@ struct Response {
     mismatch: Option<MismatchResponse>,
     #[serde(default)]
     sync_error: Option<String>,
+    #[serde(default)]
+    gui_error: Option<String>,
     #[serde(default)]
     remote: Option<RemoteResponse>,
     #[serde(default)]
@@ -456,6 +469,7 @@ fn parse_probe(line: &str) -> Probe {
             pid,
             remote,
             sync_error: response.sync_error,
+            gui_error: response.gui_error,
             simulated: response.simulated,
         }),
         None => Probe::NoDevice {
@@ -506,6 +520,7 @@ pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
         pid: response.pid.unwrap_or(0),
         remote: remote_info(response.remote),
         sync_error: response.sync_error,
+        gui_error: response.gui_error,
         simulated: response.simulated,
     })
 }
