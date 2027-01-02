@@ -535,6 +535,54 @@ port `7010`.  The client's Host Name is `127.0.0.2`.  The supplied
 bind and the host-name lookup.  Do not run the server on `0.0.0.0` and the
 client on the same machine: both would try to bind the same port.
 
+#### Run the Remote under Wine on this machine
+
+TotalMix Remote is a Windows program. On Linux it runs under Wine.
+
+1. Install Wine from your distribution.
+2. Create a 64-bit Wine prefix:
+
+   ```sh
+   WINEARCH=win64 WINEPREFIX=$HOME/.wine wineboot
+   ```
+
+3. Install TotalMix Remote 2.0 on Windows and copy `TotalMixRemote.exe`
+   into the prefix at `drive_c/Program Files/RME/TotalMixRemote/`.
+   The client file comes from your own RME installation.  TotalControl
+   does not redistribute it.
+4. Use Wine's own DirectX 12 stack for this client.  Do not install DXVK
+   or vkd3d-proton for it: with DXVK's `dxgi.dll` the client stops with
+   the adapter-not-suitable DirectX 12 warning, and with the native
+   vkd3d-proton `d3d12` it crashes as soon as the host answers.
+5. On Fedora, Wine's builtin `dxgi.dll` resolves through
+   `/etc/alternatives`, and the DXVK provider wins by default when the
+   `wine-dxvk-dxgi` package is installed.  Select Wine's own provider:
+
+   ```sh
+   sudo alternatives --set 'wine-dxgi(x86-64)' /usr/lib64/wine-wow64/wine/x86_64-windows/wine-dxgi.dll
+   readlink -f /usr/lib64/wine-wow64/wine/x86_64-windows/dxgi.dll
+   ```
+
+   The `readlink` output must end with `wine-dxgi.dll`.  Other
+   distributions default to Wine's own dxgi and need no change.
+6. Start the server on `127.0.0.2:7010` as described above.
+7. Launch the client through the supplied script.  It sets the local
+   bind, the host-name lookup and the builtin `d3d12` choice:
+
+   ```sh
+   TOTALMIX_WINEPREFIX=$HOME/.wine \
+   TOTALMIX_APP="$HOME/.wine/drive_c/Program Files/RME/TotalMixRemote/TotalMixRemote.exe" \
+   scripts/tm-remote-client.sh
+   ```
+
+   Set **Host Name** to `127.0.0.2` and **Port** to `7010` in the
+   client's Host Connection Settings, enable the host and connect.
+8. If the client still shows the adapter warning, check step 5 again.
+   If it crashes when the host answers, a prefix native `d3d12` is in
+   play: launch through the script, or remove the native `d3d12.dll`
+   and `d3d12core.dll` files and their `DllOverrides` entries from the
+   prefix.
+
 #### Use the Remote
 
 The Remote shows the same mixer, metering and Control Room state as the host

@@ -90,7 +90,17 @@ if [ -f "$PREF" ]; then
 fi
 
 export WINEPREFIX
-export WINEDLLOVERRIDES="mscoree,mshtml="
+# The working stack is Wine's builtin dxgi plus Wine's builtin d3d12.
+# d3d12=b keeps the builtin loader/core and avoids the native vkd3d-proton
+# d3d12, which crashes (page fault on read access to 0xAC, main thread) right
+# after swapchain creation as soon as the configured host answers.  The
+# builtin dxgi must be Wine's own: its adapters implement the internal
+# interface the builtin d3d12 loader unwraps.  DXVK's dxgi adapters do not,
+# and the client then stops with the adapter-not-suitable DirectX 12
+# warning.  On Fedora the builtin dxgi resolves through alternatives; select
+# the wine-dxgi provider (see docs/DEVELOPMENT-TOOLS.md).  Verified
+# 2027-01-02 in three consecutive launches against the local daemon.
+export WINEDLLOVERRIDES="mscoree,mshtml=;d3d12=b"
 export WINEDEBUG="${WINEDEBUG:--all}"
 if [ "${TOTALMIX_SHIM:-1}" = 1 ]; then
     export TOTALMIX_PORT="$PORT"
