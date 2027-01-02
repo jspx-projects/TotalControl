@@ -486,6 +486,12 @@ fn served_info(
         // and labels the window simulated. Identity comes from the
         // HelloAck instead.
         info.is_mock = false;
+        // The mock capture's card id is a topology name (`FirefaceUC`),
+        // never a real ALSA card id (`Fireface`). It must not stand in
+        // for the served unit's card: the served id arrives on the midi
+        // settings plane (`served_card_id`), and until it does the unit
+        // matches no local card by name.
+        info.card_id = String::new();
         // TCS meters ride the link meter frames, playback included.
         info.device_playback_meters = true;
         if let Some(id) = profile {
@@ -1865,6 +1871,43 @@ mod tests {
     }
     use super::*;
     use totalcontrol_core::RmeDevice;
+
+    #[test]
+    fn served_info_carries_no_mock_card_id() {
+        // The mock topology capture names its card `FirefaceUC`; the
+        // served unit's real ALSA id is `Fireface` and arrives on the
+        // midi plane. The mirror must not present the topology name.
+        let ack = totalcontrol_link::payload::HelloAck {
+            version_major: 1,
+            version_minor: 0,
+            session_id: 1,
+            epoch: 1,
+            revision: 1,
+            device: totalcontrol_link::payload::DeviceIdentity {
+                model: "Fireface UC".to_string(),
+                serial: String::new(),
+                mock: false,
+                incompatible: false,
+                profile_id: None,
+                firmware: None,
+                hardware_revision: None,
+            },
+            present_units: Vec::new(),
+            endpoint: String::new(),
+            capabilities: serde_json::Value::Null,
+            user_name: String::new(),
+            rights: "full".to_string(),
+            scope_pairs: Vec::new(),
+            users: Vec::new(),
+        };
+        let info = served_info(
+            &ack,
+            "Fireface UC",
+            Some(totalcontrol_core::profile::ProfileId::UcPc),
+        );
+        assert!(info.card_id.is_empty(), "served card id stays empty: {:?}", info.card_id);
+        assert!(!info.is_mock);
+    }
 
     #[test]
     fn meter_frames_write_linear_levels_to_the_bus() {

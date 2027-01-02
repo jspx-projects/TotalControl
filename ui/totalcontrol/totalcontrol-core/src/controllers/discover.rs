@@ -1,7 +1,7 @@
 //! Device discovery: the USB MIDI ports a controller can live on.
 //! See `TOTALCONTROL-CONTROLLER-SPEC.md` §5.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One rawmidi device of a card. The card number is resolved at open time
 /// and never stored; the persistence key is [`persistence_key`].
@@ -56,6 +56,26 @@ pub fn persistence_key(devices: &[MidiDevice], device: &MidiDevice, unit_card_id
     }
 }
 
+/// Whether a resolved sysfs path sits under a USB bus: one component is
+/// a root hub's `usb<N>` directory. The raw `/sys/class/sound/card<N>/device`
+/// symlink text is relative (`../../../1-7:1.0`) and names no bus.
+fn path_is_usb(path: &Path) -> bool {
+    path.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s.len() > 3
+            && s.starts_with("usb")
+            && s[3..].chars().all(|ch| ch.is_ascii_digit())
+    })
+}
+
+/// Whether ALSA card `card` sits on a USB bus: canonicalise its sysfs
+/// device symlink, then apply [`path_is_usb`].
+pub fn card_is_usb(card: u32) -> bool {
+    std::fs::canonicalize(format!("/sys/class/sound/card{card}/device"))
+        .map(|p| path_is_usb(&p))
+        .unwrap_or(false)
+}
+
 /// Every rawmidi device of every card, USB cards flagged. Reads
 /// `/proc/asound/cards` and the per-card midi nodes; a card is USB when its
 /// device path resolves under a USB bus.
@@ -76,9 +96,7 @@ pub fn all_devices() -> Vec<MidiDevice> {
             .trim_start_matches(':')
             .trim()
             .to_string();
-        let is_usb = std::fs::read_link(format!("/sys/class/sound/card{card}/device"))
-            .map(|p| p.to_string_lossy().contains("usb"))
-            .unwrap_or(false);
+        let is_usb = card_is_usb(card);
         for midi in 0..8u32 {
             let node = PathBuf::from(format!("/proc/asound/card{card}/midi{midi}"));
             if !node.exists() {
@@ -193,6 +211,24 @@ mod tests {
         assert_eq!(persistence_key(&devices, &devices[0], "FirefaceUCX"), "OtherCard:0");
         assert_eq!(persistence_key(&devices, &devices[1], "FirefaceUCX"), "device:0");
         assert_eq!(persistence_key(&devices, &devices[3], "FirefaceUCX"), "device:2");
+    }
+
+    #[test]
+    fn usb_path_detection_reads_the_resolved_bus() {
+        // The Fireface UC on this class of host: the class symlink is
+        // relative and bus-less, its canonical target is not.
+        assert!(path_is_usb(Path::new(
+            "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-7/1-7:1.0"
+        )));
+        assert!(path_is_usb(Path::new(
+            "/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0"
+        )));
+        // An HDA card: PCI path, no usb<N> component.
+        assert!(!path_is_usb(Path::new(
+            "/sys/devices/pci0000:00/0000:00:1f.3/sound/card2"
+        )));
+        // The unresolved relative link text the old test read.
+        assert!(!path_is_usb(Path::new("../../../1-7:1.0")));
     }
 
     #[test]
