@@ -505,6 +505,10 @@ impl Mirror {
         self.run_checked(move |d| d.set_playback_ms_proc(idx, on));
     }
 
+    pub fn set_playback_phase(&self, idx: usize, on: bool) {
+        self.run_checked(move |d| d.set_playback_phase(idx, on));
+    }
+
     pub fn set_talkback(&self, on: bool) {
         self.set_talkback_with(on, &TalkbackConfig::default());
     }
@@ -1539,6 +1543,11 @@ impl RmeDevice for Mirror {
 
     fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_playback_ms_proc(idx, on));
+        Ok(())
+    }
+
+    fn set_playback_phase(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_playback_phase(idx, on));
         Ok(())
     }
 

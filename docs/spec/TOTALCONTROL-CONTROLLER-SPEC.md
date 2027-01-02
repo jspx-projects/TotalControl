@@ -606,8 +606,8 @@ The rows, in order:
 | 5 | MIDI In | listbox: `None` plus one entry per device of §5.1, for the selected slot |
 | 6 | MIDI Out | listbox: `None` plus the same entries, the selected slot's feedback port |
 | 7 | Protocol | listbox: the Mackie Control definition, preselected by §5.3, for the selected slot's bound controller |
-| 8 | Protocol options | section: the presentation of the selected definition, §4.6, when one is loaded |
-| 9 | Assignment | the assignment table of §4.5, inside the Protocol options section when present |
+| 8 | Protocol options | subsection of the Controller section: the presentation of the selected definition, §4.6, when one is loaded |
+| 9 | Assignment | the assignment table of §4.5, inside the Protocol options subsection when present |
 
 Each slot is an independent settings page.
 Its `In Use` state, MIDI In port, MIDI Out port, protocol, option values and key assignments are stored per slot; selecting another slot recalls that slot's stored rows.

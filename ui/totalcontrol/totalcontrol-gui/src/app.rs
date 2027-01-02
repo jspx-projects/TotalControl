@@ -2144,6 +2144,28 @@ impl DeviceHandle {
         Ok(())
     }
 
+    pub fn set_playback_phase(
+        &mut self,
+        idx: usize,
+        on: bool,
+    ) -> Result<(), totalcontrol_core::Error> {
+        if let DeviceHandle::Mirror(d) = self {
+            d.set_playback_phase(idx, on);
+            return Ok(());
+        }
+        if let DeviceHandle::Recorder(d) = self {
+            return d.set_playback_phase(idx, on);
+        }
+        #[cfg(feature = "alsa")]
+        if let DeviceHandle::Fireface(d) = self {
+            return d.set_playback_phase(idx, on);
+        }
+        if let DeviceHandle::Mock(d) = self {
+            return d.set_playback_phase(idx, on);
+        }
+        Ok(())
+    }
+
     pub fn set_talkback_with(
         &mut self,
         on: bool,
@@ -2550,11 +2572,6 @@ impl SettingsTab {
         }
     }
 
-    /// The tabs that carry their own second tab strip directly under
-    /// the top strip (GUI-SPEC §16.10).
-    pub fn has_inner_tabs(self) -> bool {
-        matches!(self, SettingsTab::ChannelLayout | SettingsTab::Arc)
-    }
 }
 
 /// What to do after the in-app unsaved-workspace confirmation.
@@ -2752,7 +2769,7 @@ pub enum Message {
     GeometryFetched(iced::Size, Option<(f32, f32)>, u8),
     /// Ctrl+wheel over the window: zoom the mixer content in steps.
     /// Zooming out stops at the fit size of the current window.
-    WheelZoom(f32),
+    WheelZoom(window::Id, f32),
     /// The window moved to a new logical position.
     WindowMoved(window::Id, i32, i32),
     /// The window gained or lost focus; background-disable remotes
@@ -2967,6 +2984,7 @@ pub enum Message {
     ChannelWidthChanged(ChannelId, f32),
     InputMsProcChanged(usize, bool),
     PlaybackMsProcChanged(usize, bool),
+    PlaybackPhaseChanged(usize, bool),
     An12Changed(bool),
     InputLinkChanged(bool),
     EqForRecordChanged(bool),
@@ -3288,6 +3306,10 @@ pub enum Message {
     /// The pointer entered (`true`) or left (`false`) the sidebar.
     /// Routes Ctrl+wheel zoom to the sidebar instead of the mixer.
     SidebarHover(bool),
+    /// The pointer entered (`true`) or left (`false`) the top bar.
+    /// Routes Ctrl+wheel over the bar to the mixer window's dialog
+    /// text size instead of the mixer zoom (GUI-SPEC §1.1).
+    TopBarHover(bool),
     /// The Options panel's mixer layout (TotalMix's "2 Row"), see
     /// `RowMode`. UI-only.
     SetRowMode(RowMode),
@@ -4003,9 +4025,18 @@ pub struct TotalControl {
     /// Sine RMS correction (+3 dB) on meter bars and the RMS numeric
     /// readout. Defaults on, as in TotalMix FX.
     pub rms_plus_3db: bool,
-    /// Settings-dialog text size in points (GUI config). One value
-    /// drives every settings dialog (GUI-SPEC §16.11.1).
+    /// Mixer-window dialog text size in points (GUI config): the
+    /// top bar and the menus and modals hosted in the mixer window
+    /// (GUI-SPEC §16.11.1).
     pub dialog_text_size: f32,
+    /// The settings window's own text size. Scaling is per window,
+    /// never per window type and never global: Ctrl+wheel in one
+    /// window steps only that window's size (GUI-SPEC §1.1).
+    pub settings_text_size: f32,
+    /// The MIDI debug log window's own text size.
+    pub midi_log_text_size: f32,
+    /// The OSC debug log window's own text size.
+    pub osc_log_text_size: f32,
     /// The currently open definition-dialog listbox, by pick id.
     /// `DialogPickToggle` sets it; a selection clears it.
     pub open_pick: Option<u64>,
@@ -4282,6 +4313,9 @@ pub struct TotalControl {
     /// The pointer is over the sidebar (or its collapsed rail). Routes
     /// Ctrl+wheel zoom to the sidebar instead of the mixer.
     pub sidebar_hovered: bool,
+    /// The pointer is over the top bar: Ctrl+wheel there steps the
+    /// mixer window's dialog text size, not the mixer zoom (§1.1).
+    pub top_bar_hovered: bool,
     /// User channel names, by the strip they were typed on (see
     /// `Message::RenameStart`). A GUI label only: the device model, OSC
     /// addresses and scenes keep the hardware names.
@@ -5059,6 +5093,9 @@ fn new_with_device_handle(
         peak_hold_buf: "2.0".to_string(),
         rms_plus_3db: true,
         dialog_text_size: theme::DIALOG_TEXT_DEFAULT,
+        settings_text_size: theme::DIALOG_TEXT_DEFAULT,
+        midi_log_text_size: theme::DIALOG_TEXT_DEFAULT,
+        osc_log_text_size: theme::DIALOG_TEXT_DEFAULT,
         open_pick: None,
         rme: crate::osc_rme::RmeState::default(),
         osc_tx: None,
@@ -5167,6 +5204,7 @@ fn new_with_device_handle(
         panel_heights: [0.0; 4],
         sidebar_zoom: 1.0,
         sidebar_hovered: false,
+        top_bar_hovered: false,
         labels: HashMap::new(),
         show_original_names: false,
         renaming: None,
@@ -5841,6 +5879,9 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
         peak_hold_s: state.peak_hold_s,
         rms_plus_3db: state.rms_plus_3db,
         dialog_text_size: state.dialog_text_size,
+        settings_text_size: Some(state.settings_text_size),
+        midi_log_text_size: Some(state.midi_log_text_size),
+        osc_log_text_size: Some(state.osc_log_text_size),
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
         load_groups_with_snapshot: state.load_groups_with_snapshot,
@@ -6033,6 +6074,14 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
     state.peak_hold_buf = format!("{:.1}", state.peak_hold_s.unwrap_or(2.0));
     state.rms_plus_3db = config.rms_plus_3db;
     state.dialog_text_size = theme::dialog_text_size(config.dialog_text_size);
+    // Per-window sizes seed from the one legacy value until the
+    // user scales that window itself (GUI-SPEC §1.1).
+    state.settings_text_size =
+        theme::dialog_text_size(config.settings_text_size.unwrap_or(config.dialog_text_size));
+    state.midi_log_text_size =
+        theme::dialog_text_size(config.midi_log_text_size.unwrap_or(config.dialog_text_size));
+    state.osc_log_text_size =
+        theme::dialog_text_size(config.osc_log_text_size.unwrap_or(config.dialog_text_size));
     apply_vu_release(state);
     apply_meter_post_fx(state);
     state.workspace_last_dir = config.workspace_last_dir.clone();
@@ -9808,7 +9857,11 @@ fn channel_phase(state: &TotalControl, cid: ChannelId, right: bool) -> bool {
                 .get(i)
                 .is_some_and(|c| if right { c.phase_r } else { c.phase_l })
         }
-        ChannelId::Playback(_) => false,
+        ChannelId::Playback(i) => state
+            .device
+            .playbacks()
+            .get(if right { i ^ 1 } else { i })
+            .is_some_and(|c| c.phase),
     }
 }
 
@@ -9842,14 +9895,18 @@ fn rme_toggle_message(state: &TotalControl, target: crate::osc_rme::RmeToggle) -
             ChannelId::Output(i) => {
                 Message::OutputPhaseChanged(i, !channel_phase(state, cid, false))
             }
-            ChannelId::Playback(_) => return None,
+            ChannelId::Playback(i) => {
+                Message::PlaybackPhaseChanged(i, !channel_phase(state, cid, false))
+            }
         },
         T::PhaseRight(cid) => match cid {
             ChannelId::Input(i) => Message::InputPhaseRight(i, !channel_phase(state, cid, true)),
             ChannelId::Output(i) => {
                 Message::OutputPhaseChanged(i, !channel_phase(state, cid, true))
             }
-            ChannelId::Playback(_) => return None,
+            ChannelId::Playback(i) => {
+                Message::PlaybackPhaseChanged(i ^ 1, !channel_phase(state, cid, true))
+            }
         },
         T::Phantom(i) => Message::Phantom(i, !state.device.inputs().get(i)?.phantom),
         T::Instrument(i) => Message::Instrument(i, !state.device.inputs().get(i)?.instrument),
@@ -10106,7 +10163,9 @@ fn global_channel_messages(
             crate::osc_global::Bus::Output => {
                 vec![Message::OutputPhaseChanged(channel, *on)]
             }
-            crate::osc_global::Bus::Playback => Vec::new(),
+            crate::osc_global::Bus::Playback => {
+                vec![Message::PlaybackPhaseChanged(channel, *on)]
+            }
         },
         ChannelControl::Width(width) => match bus {
             crate::osc_global::Bus::Input | crate::osc_global::Bus::Playback => {
@@ -11113,7 +11172,11 @@ fn rme_channel_phase(state: &TotalControl, cid: ChannelId, right: bool) -> Optio
                 .get(i)
                 .map(|c| if right { c.phase_r } else { c.phase_l })
         }
-        ChannelId::Playback(_) => None,
+        ChannelId::Playback(i) => state
+            .device
+            .playbacks()
+            .get(if right { i ^ 1 } else { i })
+            .map(|c| c.phase),
     }
 }
 
@@ -12739,7 +12802,7 @@ fn protocol_feature_allowed(state: &TotalControl, message: &Message) -> bool {
     }
     let caps = state.device.capabilities();
     match message {
-        Message::PhaseChanged(..) => caps.phase,
+        Message::PhaseChanged(..) | Message::PlaybackPhaseChanged(..) => caps.phase,
         Message::OutputPhaseChanged(..) => caps.output_phase,
         Message::ChannelWidthChanged(..) => caps.channel_width,
         Message::InputMsProcChanged(..) | Message::PlaybackMsProcChanged(..) => caps.ms_proc,
@@ -12775,6 +12838,7 @@ fn needs_protocol_features(message: &Message) -> bool {
             | Message::ChannelWidthChanged(..)
             | Message::InputMsProcChanged(..)
             | Message::PlaybackMsProcChanged(..)
+            | Message::PlaybackPhaseChanged(..)
             | Message::An12Changed(_)
             | Message::InputLinkChanged(_)
             | Message::EqForRecordChanged(_)
@@ -14168,7 +14232,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     let mut row_scroll_restore = Task::none();
     match message {
         Message::ToggleFullscreen(id) => {
-            if Some(id) == state.settings_window {
+            if is_dialog_window(state, id) {
                 return Task::none();
             }
             state.fullscreen = !state.fullscreen;
@@ -14786,6 +14850,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.window_id = None;
                 state.window_minimized = None;
                 if close_hides_window(state) {
+                    persist_show_gui(false);
                     save_current_workspace(state);
                     state.window_hidden = true;
                 } else {
@@ -15092,7 +15157,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return claim_mismatch_offer(state);
         }
         Message::WindowFocus(id, focused) => {
-            if Some(id) == state.settings_window {
+            if is_dialog_window(state, id) {
                 return Task::none();
             }
             state.window_focused = focused;
@@ -15125,11 +15190,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
-        Message::WheelZoom(y) => {
+        Message::WheelZoom(id, y) => {
             // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own). Zooming
-            // out stops at the fit size of the current window; zooming in
-            // grows the content past the window and the page scrolls.
+            // hovered scrollable (which iced handles on its own). The
+            // surface under the wheel decides what zooms: a dialog
+            // window (settings, debug logs) steps the dialog text size
+            // and never the mixer; the mixer window steps the mixer
+            // scale (GUI-SPEC §1.1, §16.10).
             let tracked_ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL);
             let x11_ctrl = x11_ctrl_down();
             if log_wheel() {
@@ -15138,7 +15205,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     state.sidebar_hovered
                 );
             }
-            apply_wheel_zoom(state, y, tracked_ctrl || x11_ctrl);
+            let ctrl = tracked_ctrl || x11_ctrl;
+            let dialog_window = is_dialog_window(state, id);
+            if ctrl && dialog_window {
+                if y > 0.0 {
+                    step_window_text_size(state, id, 1);
+                } else if y < 0.0 {
+                    step_window_text_size(state, id, -1);
+                }
+            } else {
+                apply_wheel_zoom(state, y, ctrl);
+            }
         }
         Message::WindowSize(id, w, h) => {
             // Only the mixer window's size drives the layout. The settings
@@ -15149,6 +15226,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // window at this size (see `open_settings_window`). The
                 // mixer layout never reads it.
                 state.settings_geometry_size = Some((w, h));
+                return Task::none();
+            }
+            if is_dialog_window(state, id) {
+                // A debug log window: its size never drives the mixer
+                // fit scale or the saved mixer geometry.
                 return Task::none();
             }
             // The right-hand control strip is never folded by the window
@@ -15172,7 +15254,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::WindowMoved(id, x, y) => {
             if Some(id) == state.settings_window {
                 state.settings_geometry_position = Some((x, y));
-            } else {
+            } else if !is_dialog_window(state, id) {
                 state.window_position = Some((x, y));
             }
         }
@@ -16655,6 +16737,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             notify_osc_bool(state, format!("/playback/{idx}/ms_proc"), on);
         }
+        Message::PlaybackPhaseChanged(idx, on) => {
+            if let Err(e) = state.device.set_playback_phase(idx, on) {
+                fail(state, "set_playback_phase", &e);
+            }
+            notify_osc_bool(state, format!("/playback/{idx}/phase"), on);
+        }
         Message::An12Changed(on) => {
             if let Err(e) = state.device.set_an12(on) {
                 fail(state, "set_an12", &e);
@@ -17976,11 +18064,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_vu_release(state);
         }
         Message::SetDialogTextSize(size) => {
-            state.dialog_text_size = theme::dialog_text_size(size);
+            state.settings_text_size = theme::dialog_text_size(size);
             state.open_pick = None;
-            // The top bar's height follows the dialog size, so the
-            // fit scale re-derives against the new bar height.
-            refresh_mixer_scale(state);
         }
         Message::DialogPickToggle(id) => {
             if state.open_pick == Some(id) {
@@ -18173,6 +18258,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.sidebar_open = !state.sidebar_open;
         }
         Message::SidebarHover(hovered) => state.sidebar_hovered = hovered,
+        Message::TopBarHover(hovered) => state.top_bar_hovered = hovered,
         Message::SetRowMode(mode) => {
             state.row_mode = mode;
             if let Some((_, h)) = state.window_size {
@@ -19537,7 +19623,20 @@ fn close_hides_window(state: &TotalControl) -> bool {
 
 /// Hides the window in the tray by closing it: the process, and with it the
 /// ticks, the front panel's DIM and the reconnect logic, keeps running.
+/// Persist the window's visibility as the tray Show-GUI preference:
+/// the tray checkbox mirrors the window, and the supervisor's next
+/// spawn obeys it.
+fn persist_show_gui(show: bool) {
+    if let Err(error) = totalcontrol_core::tray_config::save_show_gui(show) {
+        log::warn!("cannot save the GUI preference: {error}");
+    }
+}
+
 fn hide_window(state: &mut TotalControl) -> Task<Message> {
+    // A hide from here (the tray's own hide, or the user closing the
+    // window) persists as not-shown, so the checkbox unchecks and a
+    // restart stays hidden.
+    persist_show_gui(false);
     save_current_workspace(state);
     state.window_hidden = true;
     state.window_minimized = None;
@@ -19549,6 +19648,7 @@ fn hide_window(state: &mut TotalControl) -> Task<Message> {
 
 /// Brings the window back: opens it again if it was hidden, else raises it.
 fn show_window(state: &mut TotalControl) -> Task<Message> {
+    persist_show_gui(true);
     state.window_hidden = false;
     state.last_activity = Instant::now();
     // The raise below un-minimizes by construction; a remembered
@@ -19853,7 +19953,7 @@ fn handle_global_event(
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
                 iced::mouse::ScrollDelta::Pixels { y, .. } => y,
             };
-            Some(Message::WheelZoom(y))
+            Some(Message::WheelZoom(id, y))
         }
         iced::Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowSize(id, size.width, size.height))
@@ -20254,8 +20354,7 @@ fn osc_log_window_view(state: &TotalControl) -> Element<'_, Message> {
         &state.osc_log,
         Message::ClearOscLog,
         Message::CopyOscLog,
-        Message::ToggleOscLog,
-        state.ui_scale,
+        state.osc_log_text_size,
     )
 }
 
@@ -20266,8 +20365,7 @@ fn midi_log_window_view(state: &TotalControl) -> Element<'_, Message> {
         &state.controller_log,
         Message::ClearControllerLog,
         Message::CopyControllerLog,
-        Message::ToggleControllerLog,
-        state.ui_scale,
+        state.midi_log_text_size,
     )
 }
 
@@ -20277,29 +20375,27 @@ fn debug_log_panel<'a>(
     log: &'a VecDeque<String>,
     clear: Message,
     copy: Message,
-    toggle: Message,
-    scale: f32,
+    text_size: f32,
 ) -> Element<'a, Message> {
+    // A dialog surface: every text size follows the dialog text size
+    // (§16.11.1), never the mixer zoom.
+    let scale = text_size / 14.0;
     let header = row![
         text(title)
             .color(theme::text_primary())
-            .size(theme::TEXT_SM * scale),
+            .size(text_size),
         text(format!("{} lines", log.len()))
             .color(theme::text_sec())
-            .size(theme::TEXT_XS * scale),
+            .size(text_size),
         iced::widget::Space::new().width(Length::Fill),
-        iced::widget::button(strip::centered_label_auto("Clear", theme::TEXT_XS * scale))
+        iced::widget::button(strip::centered_label_auto("Clear", text_size))
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::plain_button)
             .on_press(clear),
-        iced::widget::button(strip::centered_label_auto("Copy", theme::TEXT_XS * scale))
+        iced::widget::button(strip::centered_label_auto("Copy", text_size))
             .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
             .style(theme::plain_button)
             .on_press(copy),
-        iced::widget::button(strip::centered_label_auto("Close", theme::TEXT_XS * scale))
-            .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-            .style(theme::plain_button)
-            .on_press(toggle),
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(iced::Alignment::Center);
@@ -20307,7 +20403,7 @@ fn debug_log_panel<'a>(
     let body: Element<'_, Message> = if log.is_empty() {
         text(empty)
             .color(theme::text_sec())
-            .size(theme::TEXT_XS * scale)
+            .size(text_size)
             .into()
     } else {
         let mut lines = column![].spacing(1.0);
@@ -20316,7 +20412,7 @@ fn debug_log_panel<'a>(
                 text(line.clone())
                     .font(iced::Font::MONOSPACE)
                     .color(theme::text_sec())
-                    .size(theme::TEXT_XS * scale),
+                    .size(text_size),
             );
         }
         scrollable(lines)
@@ -20470,8 +20566,8 @@ fn buffer_quanta(state: &TotalControl) -> Vec<u32> {
 fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32) {
     // Settings pages render at the dialog text size, never at the mixer
     // zoom (GUI-SPEC §16.11.1).
-    let scale = state.dialog_text_size / 14.0;
-    let text_size = state.dialog_text_size;
+    let scale = state.settings_text_size / 14.0;
+    let text_size = state.settings_text_size;
     let settings = state.device.settings();
     let caps = state.device.capabilities();
     // The label stack is as wide as its widest determining label — never
@@ -21646,8 +21742,8 @@ fn device_panel_columns(state: &TotalControl) -> (Element<'_, Message>, f32, f32
 /// this window; every page edits live GUI state and writes over the link.
 fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
     // The window chrome follows the dialog text size, not the mixer zoom.
-    let scale = state.dialog_text_size / 14.0;
-    let text_size = state.dialog_text_size;
+    let scale = state.settings_text_size / 14.0;
+    let text_size = state.settings_text_size;
     let tab = if settings_tab_available(state, state.settings_tab) {
         state.settings_tab
     } else {
@@ -21673,22 +21769,27 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
         std::rc::Rc::new(move |index| Message::SettingsWindowTab(available[index])),
     );
 
-    // Channel Layout and ARC carry their own inner tab strip directly
-    // under the top strip, with a slight spacer between the two rows.
+    // A page that carries a generic area (inner_header) gets it on
+    // the page surface directly under the top strip, joined to the
+    // selected top tab: page-global options above every inner tab.
+    // A page that carries an inner tab strip (inner_tab_strip) gets
+    // the same second row here: the black backing extends a little
+    // above its tabs, with a slight spacer between the rows.
     // Selecting another top tab replaces the whole page, inner tabs
     // included (GUI-SPEC §16.10).
     let mut col = column![strip].spacing(0);
-    if tab.has_inner_tabs() {
-        let inner = match tab {
-            SettingsTab::ChannelLayout => Some(channel_layout_strip(state)),
-            SettingsTab::Arc => arc_strip(state),
-            _ => None,
-        };
-        if let Some(inner) = inner {
-            col = col
-                .push(iced::widget::Space::new().height(theme::SPACE_MD * scale))
-                .push(inner);
-        }
+    if let Some(header) = inner_header(state, tab) {
+        col = col.push(
+            container(header)
+                .style(theme::tabbed_header)
+                .padding(theme::SPACE_XL * scale)
+                .width(Length::Fill),
+        );
+    }
+    if let Some(inner) = inner_tab_strip(state, tab) {
+        col = col
+            .push(iced::widget::Space::new().height(theme::SPACE_MD * scale))
+            .push(inner);
     }
     let page = container(
         scrollable(settings_tab_page(state, tab))
@@ -21726,7 +21827,7 @@ fn settings_window_view(state: &TotalControl) -> Element<'_, Message> {
 /// chrome. The window view wraps it in the page surface and scroller.
 /// Every row keeps its message and device write.
 fn settings_tab_page(state: &TotalControl, tab: SettingsTab) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     match tab {
         SettingsTab::Audio => device_panel_columns(state).0,
@@ -21762,7 +21863,7 @@ fn dialog_content<'a>(
     state: &'a TotalControl,
     sections: Vec<crate::widgets::dialog::DialogSection<'a>>,
 ) -> Element<'a, Message> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
     let (body, content_w) =
         crate::widgets::dialog::render_dialog(sections, text_size, state.open_pick, window_bottom);
@@ -22322,6 +22423,65 @@ fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 }
 
 
+/// One MIDI master checkbox row element.
+fn midi_check_elem(
+    label: &'static str,
+    value: bool,
+    message: Message,
+    enabled: bool,
+    text_size: f32,
+) -> Element<'static, Message> {
+    let mut cb = checkbox(value)
+        .font(iced::Font::DEFAULT)
+        .label(label)
+        .text_size(text_size)
+        .style(theme::checkbox);
+    if enabled {
+        cb = cb.on_toggle(move |_| message.clone());
+    }
+    cb.into()
+}
+
+/// The MIDI master block (GUI-SPEC §1.4): the three page-global
+/// switches. They address the MIDI part as a whole, not a controller
+/// slot, so they stand above the controller tabs and belong to no
+/// tab page.
+fn midi_master_section(state: &TotalControl) -> crate::widgets::dialog::DialogSection<'static> {
+    use crate::widgets::dialog::{DialogItem, DialogSection, RowDef};
+    let text_size = state.settings_text_size;
+    let midi_on = state.controller_settings.enabled;
+    DialogSection::new(
+        "",
+        vec![
+            // The firmware standalone gate (E32): it addresses the unit,
+            // not a controller instance, and stays grayed until the
+            // per-family backend write lands (decoded for the packed
+            // families; the classic family has no decoded word yet).
+            DialogItem::Row(RowDef::check(midi_check_elem(
+                "Standalone MIDI",
+                false,
+                Message::SetControllersEnabled(midi_on),
+                false,
+                text_size,
+            ))),
+            DialogItem::Row(RowDef::check(midi_check_elem(
+                "Enable MIDI Control",
+                midi_on,
+                Message::SetControllersEnabled(!midi_on),
+                true,
+                text_size,
+            ))),
+            DialogItem::Row(RowDef::check(midi_check_elem(
+                "Show MIDI debug log",
+                state.show_controller_log,
+                Message::ToggleControllerLog,
+                midi_on,
+                text_size,
+            ))),
+        ],
+    )
+}
+
 /// Sections of a settings page column, separated by
 /// `theme::DIALOG_SECTION_GAP` (GUI-SPEC §16.11, level 3).
 /// The MIDI settings page as one definition (GUI-SPEC §1.4, §16.11):
@@ -22332,49 +22492,19 @@ fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let midi_on = state.controller_settings.enabled;
     let check_elem =
         |label: &'static str, value: bool, message: Message, enabled: bool| -> Element<'static, Message> {
-            let mut cb = checkbox(value)
-                .font(iced::Font::DEFAULT)
-                .label(label)
-                .text_size(text_size)
-                .style(theme::checkbox);
-            if enabled {
-                cb = cb.on_toggle(move |_| message.clone());
-            }
-            cb.into()
+            midi_check_elem(label, value, message, enabled, text_size)
         };
 
-    let mut sections = vec![DialogSection::new(
-        "",
-        vec![
-            // The firmware standalone gate (E32): it addresses the unit,
-            // not a controller instance, and stays grayed until the
-            // per-family backend write lands (decoded for the packed
-            // families; the classic family has no decoded word yet).
-            DialogItem::Row(RowDef::check(check_elem(
-                "Standalone MIDI",
-                false,
-                Message::SetControllersEnabled(midi_on),
-                false,
-            ))),
-            DialogItem::Row(RowDef::check(check_elem(
-                "Enable MIDI Control",
-                midi_on,
-                Message::SetControllersEnabled(!midi_on),
-                true,
-            ))),
-            DialogItem::Row(RowDef::check(check_elem(
-                "Show MIDI debug log",
-                state.show_controller_log,
-                Message::ToggleControllerLog,
-                midi_on,
-            ))),
-        ],
-    )];
+    // The master block is page-global, not per-tab: it renders above
+    // the controller tabs (midi_master_block), never inside a tab
+    // page. midi_sections carries it first so the height and width
+    // estimates measure the whole page.
+    let mut sections = vec![midi_master_section(state)];
 
     // The Controller section (GUI-SPEC §1.4): four independent settings
     // pages as tabs. MIDI In, MIDI Out, protocol and options below
@@ -22402,9 +22532,10 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
         }
     };
 
-    // The tab strip stands at the head of this section in the page
-    // rendering (midi_tab_page): the sections carry only the rows the
-    // shown tab determines, framed by the strip's hairline.
+    // The master block and the tab strip stand above the page
+    // (midi_controller_strip): the sections carry the master block
+    // first (for measurement) and then only the rows the shown tab
+    // determines.
 
     let mut controller_items: Vec<DialogItem<'static>> = vec![
         DialogItem::Row(RowDef::check(check_elem(
@@ -22496,13 +22627,17 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
             let items = controller_options_items(state, map, &protocol_id, slot, midi_on);
+            // Protocol options is a subsection heading (level 2)
+            // inside the Controller section, not a section of its
+            // own (GUI-SPEC §1.4).
+            controller_items.push(DialogItem::Subsection(
+                "Protocol options".to_string(),
+                Some(format!("Defined in {}", loaded.file_name)),
+            ));
+            controller_items.extend(items);
             sections.push(
                 DialogSection::new("Controller", controller_items)
                     .tip("Use a MIDI controller to control the mixer."),
-            );
-            sections.push(
-                DialogSection::new("Protocol options", items)
-                    .tip(&format!("Defined in {}", loaded.file_name)),
             );
         }
         None => {
@@ -22524,33 +22659,76 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     sections
 }
 
-/// The MIDI page (GUI-SPEC §1.4): the master block, then the shown
-/// controller tab's page under a plain tab strip, in the same way as
-/// the ARC page's inner strip: no frame and no rule, the selected tab
-/// takes the page surface and joins the rows below it. The strip
-/// stands over the rest of the sections, which render as their own
-/// definition column.
-fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
+/// The MIDI master block (GUI-SPEC §1.4, §16.10): the three
+/// page-global switches, rendered in the generic area above the
+/// controller tabs (inner_header), on the page surface under the
+/// selected top tab — in no controller tab's page.
+fn midi_master_block(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.settings_text_size;
+    let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
+    let (master_body, _) = crate::widgets::dialog::render_dialog(
+        vec![midi_master_section(state)],
+        text_size,
+        state.open_pick,
+        window_bottom,
+    );
+    container(master_body).align_x(iced::Alignment::Start).into()
+}
+
+/// The MIDI page's inner tab strip (GUI-SPEC §1.4, §16.10): the four
+/// controller pages as tabs, in the same way as the ARC page's inner
+/// strip — in the second row, on the dark backing that extends a
+/// little above the tabs and connects with the border around the
+/// page, the selected tab taking the page surface and joining the
+/// page below. The strip runs wider than the section below it.
+fn midi_controller_strip(state: &TotalControl) -> Element<'_, Message> {
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
+    let f = text_size / 14.0;
+    let rest_w = crate::widgets::dialog::sections_width(&midi_sections(state), text_size);
+    let desired = midi_tabs_width(rest_w, text_size);
+    let slot = state
+        .controller_slot
+        .min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
+    let midi_on = state.controller_settings.enabled;
+    let digit_w = crate::widgets::dialog::text_width("4", text_size);
+    let pad_h = ((desired / crate::host_settings::MIDI_CONTROLLER_SLOTS as f32 - digit_w) / 2.0)
+        .max(theme::SPACE_XL * 2.0 * f);
+    let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
+    for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
+        tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
+    }
+    crate::widgets::dialog::tab_strip(
+        tab_labels,
+        slot,
+        midi_on,
+        [theme::SPACE_SM * f, pad_h],
+        Rc::new(Message::SelectControllerSlot),
+    )
+}
+
+/// The MIDI page body (GUI-SPEC §1.4): the Controller heading and
+/// the shown tab's rows. The master block and the tab strip stand
+/// above the page in the second row (midi_controller_strip); the
+/// master block is in no tab page.
+fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let window_bottom = state.window_size.map(|(_, h)| h).unwrap_or(f32::INFINITY);
     let mut sections = midi_sections(state);
     if sections.len() < 2 {
         return dialog_content(state, sections);
     }
-    let master = vec![sections.remove(0)];
-    let (master_body, _) = crate::widgets::dialog::render_dialog(
-        master,
-        text_size,
-        state.open_pick,
-        window_bottom,
-    );
+    // Section 0 is the master block; it renders above the tab row
+    // (midi_controller_strip), not in this tab page.
+    sections.remove(0);
     let mut rest = sections;
-    let heading_title = rest
-        .first_mut()
-        .and_then(|section| section.title.take())
-        .unwrap_or_else(|| "Controller".to_string());
+    // The heading names the shown slot: Controller 1 to Controller 4.
+    let _ = rest.first_mut().and_then(|section| section.title.take());
+    let slot = state
+        .controller_slot
+        .min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
+    let heading_title = format!("Controller {}", slot + 1);
     let heading_tip = rest.first_mut().and_then(|section| section.tip.take());
     let (rest_body, rest_w) = crate::widgets::dialog::render_dialog(
         rest,
@@ -22558,36 +22736,6 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
         state.open_pick,
         window_bottom,
     );
-
-    let desired = midi_tabs_width(rest_w, text_size);
-    let slot = state
-        .controller_slot
-        .min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
-    let midi_on = state.controller_settings.enabled;
-    let digit_w = crate::widgets::dialog::text_width("4", text_size);
-    // The tabs fill the strip's width, wider than the section below
-    // it, as the ARC inner strip stands over its page.
-    let pad_h = ((desired / crate::host_settings::MIDI_CONTROLLER_SLOTS as f32 - digit_w) / 2.0)
-        .max(theme::SPACE_XL * 2.0 * f);
-    let mut tab_labels: Vec<Element<'static, Message>> = Vec::new();
-    for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
-        tab_labels.push(arc_menu_label(["1", "2", "3", "4"][n], text_size));
-    }
-    let tab_strip: Element<'static, Message> = crate::widgets::dialog::tab_strip(
-        tab_labels,
-        slot,
-        midi_on,
-        [theme::SPACE_SM * f, pad_h],
-        Rc::new(Message::SelectControllerSlot),
-    );
-    let framed: Element<'_, Message> = column![
-        tab_strip,
-        iced::widget::Space::new().height(theme::DIALOG_ROW_GAP_EM * text_size),
-        container(rest_body).align_x(iced::Alignment::Start),
-    ]
-    .spacing(0)
-    .into();
-
     let mut heading: Element<'static, Message> = text(heading_title.to_uppercase())
         .color(theme::text_sec())
         .size(text_size)
@@ -22595,16 +22743,10 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
     if let Some(tip) = heading_tip {
         heading = strip::hint_at(heading, tip, f, text_size);
     }
-    let page_w = desired.max(rest_w);
+    let page_w = rest_w;
     let body = crate::widgets::dialog::Body::new(f)
-        .push(
-            container(master_body)
-                .width(Length::Fixed(page_w))
-                .align_x(iced::Alignment::Start)
-                .into(),
-        )
         .section_row(heading)
-        .push(framed);
+        .push(container(rest_body).align_x(iced::Alignment::Start).into());
     container(body.into_element())
         .width(Length::Fixed(page_w))
         .align_x(iced::Alignment::Start)
@@ -22612,12 +22754,38 @@ fn midi_tab_page(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// The MIDI tab strip's width: wider than the section below it by a
-/// small margin. Shared by the page rendering and the
+/// small margin. Shared by the inner strip rendering and the
 /// settings-window width estimate so the window opens wide enough
 /// for the strip.
 fn midi_tabs_width(rest_w: f32, text_size: f32) -> f32 {
     let f = text_size / 14.0;
     rest_w * 1.12 + theme::SPACE_XL * f
+}
+
+/// A group label inside the Protocol options subsection (GUI-SPEC
+/// §1.4): a plain label above its rows, no heading. Every label but
+/// the first carries extra room above it; the first follows the
+/// subsection heading, which already carries space below it.
+fn push_group_label(
+    items: &mut Vec<crate::widgets::dialog::DialogItem<'static>>,
+    title: &str,
+    seen: &mut bool,
+    text_size: f32,
+) {
+    use crate::widgets::dialog::{DialogItem, RowDef};
+    if *seen {
+        items.push(DialogItem::Gap(theme::DIALOG_SUBSECTION_GAP_EM));
+    }
+    *seen = true;
+    items.push(DialogItem::Row(
+        RowDef::full(
+            text(title.to_string())
+                .color(theme::text_primary())
+                .size(text_size)
+                .into(),
+        )
+        .full_width(crate::widgets::dialog::text_width(title, text_size)),
+    ));
 }
 
 /// The option presentation and assignment table of one definition,
@@ -22632,13 +22800,14 @@ fn controller_options_items(
     use crate::controllers::map::Form;
     use crate::widgets::dialog::{DialogItem, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let values = state.controller_settings.values_for_slot(slot, protocol_id);
     let mut items: Vec<DialogItem<'static>> = Vec::new();
     let mut last_group: Option<String> = None;
+    let mut group_label_seen = false;
     for opt in &map.options {
-        // A group change starts a subsection heading.
+        // A group change starts a plain group label.
         if let Some(group) = &opt.group {
             if last_group.as_deref() != Some(group.as_str()) {
                 let title = match group.as_str() {
@@ -22649,7 +22818,7 @@ fn controller_options_items(
                     "feedback" => "Feedback",
                     other => other,
                 };
-                items.push(DialogItem::Subsection(title.to_string()));
+                push_group_label(&mut items, title, &mut group_label_seen, text_size);
                 last_group = Some(group.clone());
             }
         }
@@ -22799,7 +22968,7 @@ fn controller_options_items(
             .unwrap_or(true);
         if table_on && midi_on {
             let assignments = state.controller_settings.assignments_for_slot(slot, protocol_id);
-            items.push(DialogItem::Subsection("Key assignment".to_string()));
+            push_group_label(&mut items, "Key assignment", &mut group_label_seen, text_size);
             // Unavailable actions stay listed, marked as such.
             let display = |a: &str| -> String {
                 if crate::controllers::map::UNAVAILABLE_ACTIONS.contains(&a) {
@@ -22861,7 +23030,7 @@ fn controller_options_items(
 fn remote_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let remote_on = state.remote_enabled;
     let users_on = remote_on && state.remote_user_mgmt;
@@ -23122,7 +23291,7 @@ fn remote_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSe
 /// heading (GUI-SPEC §16.11, level 3).
 fn osc_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let osc_on = state.osc_enabled;
     let check_elem =
@@ -23930,9 +24099,34 @@ fn arc_menu_width(
 /// directly under the top settings strip. Edits apply at once and
 /// persist with the GUI state; closing the window keeps them.
 
+/// The page's inner tab strip, placed by `settings_window_view` as
+/// the second row directly under the top strip on the dark backing,
+/// identically for every page that supplies one (GUI-SPEC §16.10).
+/// `None` for pages without a second row.
+fn inner_tab_strip(state: &TotalControl, tab: SettingsTab) -> Option<Element<'_, Message>> {
+    match tab {
+        SettingsTab::Midi => Some(midi_controller_strip(state)),
+        SettingsTab::ChannelLayout => Some(channel_layout_strip(state)),
+        SettingsTab::Arc => arc_strip(state),
+        _ => None,
+    }
+}
+
+/// The page's generic area (GUI-SPEC §16.10): page-global options on
+/// the page surface directly under the top strip, above the inner
+/// tab strip and in no inner tab's page. `None` for pages without
+/// one. Placed by `settings_window_view`, identically for every page
+/// that supplies one.
+fn inner_header(state: &TotalControl, tab: SettingsTab) -> Option<Element<'_, Message>> {
+    match tab {
+        SettingsTab::Midi => Some(midi_master_block(state)),
+        _ => None,
+    }
+}
+
 /// The Channel Layout inner tab strip.
 fn channel_layout_strip(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let labels: Vec<Element<'_, Message>> = ["Inputs", "Playbacks", "Outputs"]
         .iter()
@@ -23954,7 +24148,7 @@ fn channel_layout_side_sections(
 ) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let selected = state.channel_layout_selected;
     let enabled = selected.is_some();
     let sel = selected.unwrap_or(ChannelId::Input(0));
@@ -24038,7 +24232,7 @@ fn channel_layout_side_sections(
 /// label and the 210 pt-equivalent floor that keeps the headings and
 /// the longest check label on one line at every text size.
 fn channel_layout_side_width(state: &TotalControl) -> f32 {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let sections = channel_layout_side_sections(state);
     let widest_check = [
@@ -24063,7 +24257,7 @@ fn channel_layout_side_width(state: &TotalControl) -> f32 {
 /// The Channel Layout page body: the channel list beside the hide and
 /// colour sections, separated by a thin vertical rule.
 fn channel_layout_body(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let list_w = 380.0 * f;
     let heading = |label: &str| {
@@ -24155,7 +24349,7 @@ fn channel_layout_body(state: &TotalControl) -> Element<'_, Message> {
 /// columns of the ARC USB Settings tab.
 fn arc_usb_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'static>> {
     use crate::widgets::dialog::{DialogItem, DialogSection, PrimaryDef, RowDef};
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let arc_on = state.arc_enabled;
     let mut arc_input = text_input("Device key", &state.arc_device_text)
@@ -24190,7 +24384,7 @@ fn arc_usb_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogS
 /// The ARC inner tab strip, from the served menu definition. None
 /// while no menu is served.
 fn arc_strip(state: &TotalControl) -> Option<Element<'_, Message>> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
     let tabs = menu
@@ -24227,7 +24421,7 @@ fn arc_strip(state: &TotalControl) -> Option<Element<'_, Message>> {
 /// definition rendered generically (§16.11), the active inner tab's
 /// columns separated by thin vertical rules.
 fn arc_body(state: &TotalControl) -> Element<'_, Message> {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
     let tabs = menu
@@ -24297,18 +24491,20 @@ fn arc_body(state: &TotalControl) -> Element<'_, Message> {
 /// tab. Used to size the settings window for its tallest tab.
 fn settings_tab_height(state: &TotalControl, tab: SettingsTab) -> f32 {
     use crate::widgets::dialog::sections_height;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let pick_h = text_size * 1.3 + 2.0 * theme::SPACE_SM * f;
     match tab {
         SettingsTab::Audio => device_panel_columns(state).1,
         SettingsTab::Osc => sections_height(&osc_sections(state), text_size),
-        // The tab strip row and its row gap stand outside the
-        // sections; midi_tab_page sets the strip over the section rows.
+        // The master block stands in the generic area above the tab
+        // row, outside the page: sections_height counts its rows, and
+        // the area's vertical padding plus the spacer between the
+        // area and the tab row join it.
         SettingsTab::Midi => {
             sections_height(&midi_sections(state), text_size)
-                + pick_h
-                + theme::DIALOG_ROW_GAP_EM * text_size
+                + theme::SPACE_MD * f
+                + 2.0 * theme::SPACE_XL * f
         }
         SettingsTab::TotalControl => sections_height(&settings_sections(state), text_size),
         SettingsTab::Remote => sections_height(&remote_sections(state), text_size),
@@ -24359,7 +24555,7 @@ fn settings_tab_height(state: &TotalControl, tab: SettingsTab) -> f32 {
 /// text size: the widest inner tab where the tab carries inner tabs.
 fn settings_tab_width(state: &TotalControl, tab: SettingsTab) -> f32 {
     use crate::widgets::dialog::sections_width;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     match tab {
         SettingsTab::Audio => device_panel_columns(state).2,
@@ -24395,7 +24591,7 @@ fn settings_tab_width(state: &TotalControl, tab: SettingsTab) -> f32 {
 /// window, or the text size grows past the opened size). Every input
 /// follows the dialog text size at open time.
 fn settings_window_size(state: &TotalControl) -> iced::Size {
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let strip_h = text_size * 1.3 + 2.0 * theme::SPACE_LG * f;
     let band_h = theme::SPACE_MD * f + 2.0 * theme::SPACE_LG * f;
@@ -24423,7 +24619,7 @@ fn settings_window_size(state: &TotalControl) -> iced::Size {
 fn settings_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSection<'_>> {
     use crate::widgets::dialog::{Attached, DialogItem, DialogSection, PickDef, PrimaryDef, RowDef};
     use std::rc::Rc;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
     let check = |label: &'static str, value: bool, message: Message| -> Element<'static, Message> {
         let cb: Element<'static, Message> = checkbox(value)
@@ -24497,7 +24693,7 @@ fn settings_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::Dialog
                 Message::SetDialogTextSize(size)
             }),
         }),
-    ).tip("Settings-dialog text size in every settings dialog")));
+    ).tip("Text size of the settings window")));
 
     // DEVICE HANDLING
     let mut device_items: Vec<DialogItem<'_>> = Vec::new();
@@ -25396,7 +25592,7 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
     // The settings rows follow the dialog point size, never the
     // mixer zoom (GUI-SPEC §16.11.1) — the latency value and its
     // formula lines included.
-    let scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
+    let scale = state.settings_text_size / theme::DIALOG_TEXT_DEFAULT;
     if state.tc_client.is_some() {
         if let Some((summary, breakdown)) = &state.tc_latency_out {
             return rtl_block(summary.clone(), breakdown.clone(), theme::text_sec(), scale);
@@ -25474,7 +25670,7 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
 /// measured device span (ADC plus capture delivery); the live capture
 /// `snd_pcm_delay` is added on top. Unmeasured rates show no value.
 fn latency_in_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
-    let scale = state.dialog_text_size / theme::DIALOG_TEXT_DEFAULT;
+    let scale = state.settings_text_size / theme::DIALOG_TEXT_DEFAULT;
     if state.tc_client.is_some() {
         return match &state.tc_latency_in {
             Some((summary, breakdown)) => {
@@ -26063,13 +26259,17 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // A fixed height (`theme::TOP_BAR_H`) the sidebar's title row is
     // aligned to: the bar spans the mixer's width only, and the sidebar
     // runs the window's full height beside it, its title on the same line.
-    container(bar)
-        .style(theme::top_bar)
-        .padding([0.0, theme::SPACE_XXL * scale])
-        .height(Length::Fixed(theme::TOP_BAR_H * scale))
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill)
-        .into()
+    mouse_area(
+        container(bar)
+            .style(theme::top_bar)
+            .padding([0.0, theme::SPACE_XXL * scale])
+            .height(Length::Fixed(theme::TOP_BAR_H * scale))
+            .align_y(iced::Alignment::Center)
+            .width(Length::Fill),
+    )
+    .on_enter(Message::TopBarHover(true))
+    .on_exit(Message::TopBarHover(false))
+    .into()
 }
 
 /// Whether playback channel `idx` has a real level. Mock has its own
@@ -26499,6 +26699,8 @@ fn strip_params<'a>(
                     .copied()
                     .unwrap_or([None, None]),
                 meter_trim: ch.trim,
+                has_phase: caps.phase,
+                phase: ch.phase,
                 stereo_linked: state.device.playback_linked(i / 2),
                 mute: ch.mute,
                 pfl_active: ch.pfl,
@@ -26848,10 +27050,64 @@ fn apply_physical_modifiers(state: &mut TotalControl, ctrl: bool, shift: bool) {
     state.modifiers.set(keyboard::Modifiers::SHIFT, shift);
 }
 
+/// Whether `id` is a dialog window: the settings window or a debug
+/// log window. A dialog window's size, move, focus and fullscreen
+/// events belong to that window alone; they never drive the mixer
+/// layout (GUI-SPEC §16.10). Every window-id dispatch goes through
+/// this one predicate.
+fn is_dialog_window(state: &TotalControl, id: window::Id) -> bool {
+    Some(id) == state.settings_window
+        || Some(id) == state.midi_log_window
+        || Some(id) == state.osc_log_window
+}
+
+/// The text size of one dialog window, by window identity: each
+/// window carries its own size, so scaling one window never scales
+/// another (GUI-SPEC §1.1). `None` for the mixer window, whose
+/// dialog surfaces take `dialog_text_size`.
+fn window_text_size(state: &TotalControl, id: window::Id) -> Option<f32> {
+    if Some(id) == state.settings_window {
+        Some(state.settings_text_size)
+    } else if Some(id) == state.midi_log_window {
+        Some(state.midi_log_text_size)
+    } else if Some(id) == state.osc_log_window {
+        Some(state.osc_log_text_size)
+    } else {
+        None
+    }
+}
+
+/// One Ctrl+wheel step over a dialog window: the next offered text
+/// size up or down for that window alone, clamped at both ends.
+/// No other window's size changes, and the mixer fit scale is not
+/// re-derived (GUI-SPEC §1.1).
+fn step_window_text_size(state: &mut TotalControl, id: window::Id, dir: i32) {
+    let Some(current_size) = window_text_size(state, id) else {
+        return;
+    };
+    let sizes = theme::DIALOG_TEXT_SIZES;
+    let current = sizes
+        .iter()
+        .position(|s| (*s - current_size).abs() < 0.01)
+        .unwrap_or(2);
+    let next = (current as i32 + dir).clamp(0, sizes.len() as i32 - 1) as usize;
+    let size = theme::dialog_text_size(sizes[next]);
+    if Some(id) == state.settings_window {
+        state.settings_text_size = size;
+    } else if Some(id) == state.midi_log_window {
+        state.midi_log_text_size = size;
+    } else if Some(id) == state.osc_log_window {
+        state.osc_log_text_size = size;
+    }
+    state.open_pick = None;
+}
+
 /// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
 /// tests do not depend on the physical keyboard. Over the sidebar it
-/// zooms the sidebar only; elsewhere it steps the mixer's absolute
-/// scale. Zooming out stops at the fit scale of the current window.
+/// zooms the sidebar only; over the top bar it steps the mixer
+/// window's dialog text size only; elsewhere it steps the mixer's
+/// absolute scale. Zooming out stops at the fit scale of the
+/// current window.
 fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
     if !ctrl {
         return;
@@ -26863,6 +27119,18 @@ fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
             state.sidebar_zoom / 1.05
         };
         state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    } else if state.top_bar_hovered {
+        // Over the top bar: the mixer window's own dialog text size
+        // (top bar, menus, modals hosted here), never the zoom.
+        let sizes = theme::DIALOG_TEXT_SIZES;
+        let current = sizes
+            .iter()
+            .position(|s| (*s - state.dialog_text_size).abs() < 0.01)
+            .unwrap_or(2);
+        let dir = if y > 0.0 { 1 } else { -1 };
+        let next = (current as i32 + dir).clamp(0, sizes.len() as i32 - 1) as usize;
+        state.dialog_text_size = theme::dialog_text_size(sizes[next]);
+        refresh_mixer_scale(state);
     } else {
         let step = if y > 0.0 { 1.05 } else { 1.0 / 1.05 };
         let next = (state.ui_scale * step).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
@@ -27215,8 +27483,9 @@ fn flyout_card<'a>(
         .into()
 }
 
-/// Height shared by every button and dropdown in a Settings panel
-/// (the stereo button takes the slideout header height instead).
+/// Height of the square dialog controls (settings-window panels).
+/// Mixer slideout buttons take the front button height instead
+/// (totalcontrol_layout::BUTTON_H, GUI-SPEC §2.8).
 const SETTINGS_CONTROL_H: f32 = 24.0;
 
 /// A dB value as the knob face shows it: the floor is infinity, not a
@@ -27235,6 +27504,31 @@ fn knob_db_label(db: f32) -> String {
 const SETTINGS_CTRL_GAP: f32 = theme::SPACE_TIGHT;
 
 /// Two controls on one Settings row, each taking half the content width.
+/// One channel-control slideout button face (GUI-SPEC \u00a72.5): every
+/// slideout button stands at the front M/S/CUE height (`ctrl_h`, from
+/// the layout document's `BUTTON_H` at this zoom) and the standard
+/// face font.  Building every face here is what keeps a future site
+/// from reintroducing a one-off height or font.  The only slideout
+/// exceptions are the collapse button and two-row faces, which do not
+/// use this constructor.
+fn settings_face_button<'a>(
+    label: &'static str,
+    scale: f32,
+    ctrl_h: f32,
+    width: Length,
+    pad_h: f32,
+    style: impl Fn(&iced::Theme, button::Status) -> button::Style + 'a,
+    on_press: Message,
+) -> Element<'a, Message> {
+    button(strip::centered_label(label, theme::TEXT_STRIP_BUTTON * scale))
+        .padding([theme::SPACE_TIGHT * scale, pad_h * scale])
+        .width(width)
+        .height(Length::Fixed(ctrl_h))
+        .style(style)
+        .on_press(on_press)
+        .into()
+}
+
 fn settings_pair<'a>(
     first: Element<'a, Message>,
     second: Element<'a, Message>,
@@ -27280,15 +27574,15 @@ fn settings_reference_pick(
         bottom: 1.0 * scale,
         left: 1.0 * scale,
     })
-    .text_size(theme::TEXT_SM * scale)
+    .text_size(theme::TEXT_STRIP_BUTTON * scale)
     .text_line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-        (SETTINGS_CONTROL_H - 2.0) * scale,
+        (totalcontrol_layout::BUTTON_H - 2.0) * scale,
     )))
     .width(Length::Fill)
     .handle(iced::widget::pick_list::Handle::None);
     let label = container(
         text(selected_label)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_STRIP_BUTTON * scale)
             .color(theme::text_primary()),
     )
     .width(Length::Fill)
@@ -27428,6 +27722,48 @@ fn settings_slot_layer<'a>(
         .into()
 }
 
+/// The minimum distance between neighbouring button faces in a
+/// channel-control slideout, and the guard between the lowest button
+/// and the panel edge: one pixel more than the strip row gap
+/// (`ROW_GAP` + 1, so 2 px at zoom 1.0). Slideouts only; the strip
+/// face keeps its own row gap (GUI-SPEC §2.5).
+fn settings_button_gap(geo: &totalcontrol_layout::LayoutMetrics) -> f32 {
+    geo.row_gap + 1.0
+}
+
+/// A thin separator rule across the slideout, styled like the
+/// reference's zone lines (GUI-SPEC §4). The rule extends halfway
+/// from the content width toward each strip edge: half the card's
+/// left inset on the left, half its right inset on the right
+/// (`channel_control_card`'s paddings).
+fn settings_separator_layer<'a>(
+    top: f32,
+    width: f32,
+    panel_h: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let ext_l = theme::FLYOUT_PAD * scale / 2.0;
+    let ext_r = (theme::FLYOUT_PAD - 4.0) * scale / 2.0;
+    let sep_w = width + ext_l + ext_r;
+    let rule: Element<'a, Message> = container(iced::widget::Space::new()
+        .width(Length::Fill)
+        .height(Length::Fixed(scale)))
+    .width(Length::Fixed(sep_w))
+    .height(Length::Fixed(scale))
+    .style(theme::separator_line)
+    .into();
+    container(rule)
+    .width(Length::Fixed(sep_w))
+    .height(Length::Fixed(panel_h))
+    .padding(iced::Padding {
+        top,
+        left: -ext_l,
+        ..iced::Padding::ZERO
+    })
+    .align_y(iced::Alignment::Start)
+    .into()
+}
+
 /// The slot layers of a channel-control slideout, stacked in the
 /// channel-control card at the full strip height.
 fn settings_stack<'a>(
@@ -27479,7 +27815,19 @@ fn settings_popover(
     let so = &state.layout.slideouts;
     let panel_h = geo.strip_h * scale;
     let content_w = width - (2.0 * theme::FLYOUT_PAD - 4.0) * scale;
-    let ctrl_h = SETTINGS_CONTROL_H * scale;
+    // Every button and dropdown in the Settings panel takes the one
+    // mixer button height (the front M/S/CUE height), like the stereo
+    // header button (GUI-SPEC §2.8).
+    let ctrl_h = totalcontrol_layout::BUTTON_H * scale;
+    let btn_gap = settings_button_gap(geo) * scale;
+    // The top separator rule stands one slideout row gap below the
+    // mute/solo-row buttons (48V / inst / reference row) on every
+    // panel, set off from the unaligned stack below it.  The strip
+    // height funding (`middle_h`/`strip_h` in the layout document)
+    // keeps the stack below it — the AutoSet row and gain knob on
+    // inputs, the binding case — at least that gap under the rule.
+    let sep_gap = so.row_gap * scale;
+    let top_sep_top = slots.buttons_centre * scale + ctrl_h / 2.0 + sep_gap;
     // Settings knobs are the full strip knob (the pan knob's size), not
     // the smaller EQ/Dynamics slideout knob scale: measured on the RME
     // settings panel, its knobs match the strip pan knob and stand
@@ -27527,7 +27875,7 @@ fn settings_popover(
     // outline rather than the disabled dimming).
     let cr = is_control_room_cid(state, cid);
     let can_toggle = !cr && (!matches!(cid, ChannelId::Playback(_)) || p.stereo_split_supported);
-    let stereo = button(strip::centered_label("STEREO", theme::TEXT_SM * scale))
+    let stereo = button(strip::centered_label("STEREO", theme::TEXT_STRIP_BUTTON * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
             .width(Length::Fill)
             .height(Length::Fixed(header_h))
@@ -27598,36 +27946,21 @@ fn settings_popover(
         if p.has_48v {
             shrink_w("48V", theme::SPACE_MD);
             pre = pre.push(
-                button(strip::centered_label("48V", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(button_width)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::phantom_button(p.phantom))
-                    .on_press(Message::Phantom(idx, !p.phantom)),
+                settings_face_button("48V", scale, ctrl_h, button_width, theme::SPACE_MD, theme::phantom_button(p.phantom), Message::Phantom(idx, !p.phantom)),
             );
             pre_ctrl = true;
         }
         if p.has_pad {
             shrink_w("PAD", theme::SPACE_MD);
             pre = pre.push(
-                button(strip::centered_label("PAD", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(button_width)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::stereo_button(p.pad))
-                    .on_press(Message::Pad(idx, !p.pad)),
+                settings_face_button("PAD", scale, ctrl_h, button_width, theme::SPACE_MD, theme::stereo_button(p.pad), Message::Pad(idx, !p.pad)),
             );
             pre_ctrl = true;
         }
         if p.has_instrument {
             shrink_w("INST", theme::SPACE_SM);
             pre = pre.push(
-                button(strip::centered_label("INST", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                    .width(button_width)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::stereo_button(p.instrument))
-                    .on_press(Message::Instrument(idx, !p.instrument)),
+                settings_face_button("INST", scale, ctrl_h, button_width, theme::SPACE_SM, theme::stereo_button(p.instrument), Message::Instrument(idx, !p.instrument)),
             );
             pre_ctrl = true;
         }
@@ -27690,12 +28023,7 @@ fn settings_popover(
             .width(Length::Fill);
         let mut auto_ctrl = false;
         if p.has_autoset {
-            auto = auto.push(button(strip::centered_label("AUTOSET", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::stereo_button(p.autoset))
-                    .on_press(Message::Autoset(idx, !p.autoset)));
+            auto = auto.push(settings_face_button("AUTOSET", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(p.autoset), Message::Autoset(idx, !p.autoset)));
             auto_ctrl = true;
         }
         if p.has_sensitivity && state.device.has_sensitivity_control() {
@@ -27705,12 +28033,7 @@ fn settings_popover(
                 Sensitivity::Minus10dBV.label()
             };
             auto = auto.push(
-                button(strip::centered_label(label, theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::plain_button)
-                    .on_press(Message::Sensitivity(idx, !p.sensitivity_plus4)),
+                settings_face_button(label, scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::plain_button, Message::Sensitivity(idx, !p.sensitivity_plus4)),
             );
             auto_ctrl = true;
         }
@@ -27852,13 +28175,7 @@ fn settings_popover(
         // cannot process M/S.
         let ms_on = state.device.inputs()[idx].ms_proc;
         if caps.ms_proc && is_stereo {
-            let ms = button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::stereo_button(ms_on))
-                    .on_press(Message::InputMsProcChanged(idx, !ms_on))
-                    .into();
+            let ms = settings_face_button("MS Proc", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(ms_on), Message::InputMsProcChanged(idx, !ms_on));
             layers.push(settings_slot_layer(ms, slots.dyn_centre * scale - geo.tab_h * scale / 2.0, content_w, panel_h));
         }
 
@@ -27867,13 +28184,7 @@ fn settings_popover(
         if p.has_phase {
             let phase_button =
                 |label: &'static str, channel: usize, on: bool| -> Element<'_, Message> {
-                    button(strip::centered_label(label, theme::TEXT_SM * scale))
-                            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                            .width(Length::Fill)
-                            .height(Length::Fixed(ctrl_h))
-                            .style(theme::phase_button(on))
-                            .on_press(Message::PhaseChanged(ChannelId::Input(channel), !on))
-                            .into()
+                    settings_face_button(label, scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::phase_button(on), Message::PhaseChanged(ChannelId::Input(channel), !on))
                 };
             let phase = if p.stereo_linked {
                 let left = idx & !1;
@@ -27893,6 +28204,7 @@ fn settings_popover(
             layers.push(settings_slot_layer(phase, centred(slots.level_centre, ctrl_h), content_w, panel_h));
         }
 
+        layers.push(settings_separator_layer(top_sep_top, content_w, panel_h, scale));
         return settings_stack(layers, width, content_w, panel_h, scale);
     }
 
@@ -27961,15 +28273,37 @@ fn settings_popover(
         // per stereo pair.
         let ms_on = state.device.playbacks()[i].ms_proc;
         if caps.ms_proc && p.stereo_linked {
-            let ms = button(strip::centered_label("MS Proc", theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::stereo_button(ms_on))
-                    .on_press(Message::PlaybackMsProcChanged(i, !ms_on))
-                    .into();
+            let ms = settings_face_button("MS Proc", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(ms_on), Message::PlaybackMsProcChanged(i, !ms_on));
             layers.push(settings_slot_layer(ms, slots.dyn_centre * scale - geo.tab_h * scale / 2.0, content_w, panel_h));
         }
+
+        // Phase, centred on the strip's level-readout row (the collapse
+        // button slot), like the input panel.  A linked pair carries
+        // one button per side, a split channel a single button.
+        if p.has_phase {
+            let pb_phase_button =
+                |label: &'static str, channel: usize, on: bool| -> Element<'_, Message> {
+                    settings_face_button(label, scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::phase_button(on), Message::PlaybackPhaseChanged(channel, !on))
+                };
+            let phase = if p.stereo_linked {
+                let left = i & !1;
+                let right = left + 1;
+                let left_on = state.device.playbacks().get(left).is_some_and(|c| c.phase);
+                let right_on = state.device.playbacks().get(right).is_some_and(|c| c.phase);
+                settings_pair(
+                    pb_phase_button("Ø L", left, left_on),
+                    pb_phase_button("R Ø", right, right_on),
+                    scale,
+                )
+            } else {
+                row![pb_phase_button("Ø", i, p.phase)]
+                    .width(Length::Fill)
+                    .into()
+            };
+            layers.push(settings_slot_layer(phase, centred(slots.level_centre, ctrl_h), content_w, panel_h));
+        }
+
+        layers.push(settings_separator_layer(top_sep_top, content_w, panel_h, scale));
         return settings_stack(layers, width, content_w, panel_h, scale);
     }
 
@@ -28065,13 +28399,7 @@ fn settings_popover(
     // Output phase pair, centred on the Settings (gear) tab slot.
     if caps.output_phase {
         let phase_button = |label: &'static str, idx: usize, on: bool| -> Element<'_, Message> {
-            button(strip::centered_label(label, theme::TEXT_SM * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(ctrl_h))
-                    .style(theme::phase_button(on))
-                    .on_press(Message::OutputPhaseChanged(idx, !on))
-                    .into()
+            settings_face_button(label, scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::phase_button(on), Message::OutputPhaseChanged(idx, !on))
         };
         let phase = if p.stereo_linked || cr {
             let left = out & !1;
@@ -28105,20 +28433,20 @@ fn settings_popover(
         state.device.outputs().get(out).is_some_and(|o| o.no_trim)
     };
     if caps.no_trim {
-        let no_trim = button(strip::centered_label("no trim", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .height(Length::Fixed(ctrl_h))
-                .style(theme::stereo_button(no_trim_on))
-                .on_press(Message::NoTrimChanged(out, !no_trim_on))
-                .into();
+        let no_trim = settings_face_button("no trim", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(no_trim_on), Message::NoTrimChanged(out, !no_trim_on));
         layers.push(settings_slot_layer(no_trim, centred(slots.eq_centre, ctrl_h), content_w, panel_h));
     }
 
-    // The Dynamics tab slot stays empty between No Trim and Talkback.
-
-    // Talkback receive, centred on the strip's level-readout row. The
-    // Talkback receive row stays empty on Control Room channels.
+    // The bottom group (talkback, loopback) is laid out from the panel
+    // bottom upward, not on the strip's level row: the level-to-submix
+    // pitch cannot hold two button-height faces at the minimum
+    // distance. Loopback stands lowest, its guard from the panel edge
+    // is the minimum button distance; talkback stands above it when
+    // the channel carries talkback receive (never on Control Room
+    // channels). The bottom separator rule stands just above the
+    // group — one separator gap over its top button, no extra space
+    // — on output channels only; the top separator rule stands on
+    // every panel.
     let talkback_on = if p.stereo_linked {
         state
             .device
@@ -28130,29 +28458,32 @@ fn settings_popover(
     };
     let is_control_room =
         state.assign.iter().flatten().any(|pair| *pair == out / 2);
-    if caps.talkback_receive && !is_control_room {
-        let talkback = button(strip::centered_label("talkback", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .height(Length::Fixed(ctrl_h))
-                .style(theme::stereo_button(talkback_on))
-                .on_press(Message::TalkbackReceiveChanged(out, !talkback_on))
-                .into();
-        layers.push(settings_slot_layer(talkback, centred(slots.level_centre, ctrl_h), content_w, panel_h));
-    }
-
-    // Loopback sits at the very bottom of the panel.
+    let show_talkback = caps.talkback_receive && !is_control_room;
+    let mut cursor = panel_h - btn_gap;
+    let mut group_top: Option<f32> = None;
     if p.loopback_supported {
-        let loopback = button(strip::centered_label("loopback", theme::TEXT_SM * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-                .width(Length::Fill)
-                .height(Length::Fixed(ctrl_h))
-                .style(theme::stereo_button(p.loopback))
-                .on_press(Message::LoopbackChanged(out, !p.loopback))
-                .into();
-        layers.push(settings_slot_layer(loopback, panel_h - ctrl_h, content_w, panel_h));
+        let loopback = settings_face_button("loopback", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(p.loopback), Message::LoopbackChanged(out, !p.loopback));
+        let loopback_top = cursor - ctrl_h;
+        layers.push(settings_slot_layer(loopback, loopback_top, content_w, panel_h));
+        group_top = Some(loopback_top);
+        cursor = loopback_top - btn_gap;
+    }
+    if show_talkback {
+        let talkback = settings_face_button("talkback", scale, ctrl_h, Length::Fill, theme::SPACE_MD, theme::stereo_button(talkback_on), Message::TalkbackReceiveChanged(out, !talkback_on));
+        let talkback_top = cursor - ctrl_h;
+        layers.push(settings_slot_layer(talkback, talkback_top, content_w, panel_h));
+        group_top = Some(talkback_top);
+    }
+    if let Some(group_top) = group_top {
+        layers.push(settings_separator_layer(
+            group_top - sep_gap - scale,
+            content_w,
+            panel_h,
+            scale,
+        ));
     }
 
+    layers.push(settings_separator_layer(top_sep_top, content_w, panel_h, scale));
     settings_stack(layers, width, content_w, panel_h, scale)
 }
 /// The Dynamics flyout: Compressor, Expander, the shared CompEx gain/attack/
@@ -28320,7 +28651,7 @@ fn dynamics_popover(
     // Row 1: the DYN toggle hugging its label, the hamburger in
     // the fourth stack — the EQ header's construction.
     let menu_open = matches!(state.dyn_menu, Some((c, _)) if c == cid);
-    let strip_name_text = theme::TEXT_STRIP_NAME * scale;
+    let strip_name_text = theme::TEXT_STRIP_BUTTON * scale;
     let dyn_text = text("DYN")
         .size(strip_name_text)
         .color(if d.on {
@@ -29410,7 +29741,7 @@ fn eq_popover(
     // `EQ_TOP`, so the glyphs centre on their faces and the
     // baseline matches the channel title's by construction,
     // whatever the font metrics do.
-    let strip_name_text = theme::TEXT_STRIP_NAME * scale;
+    let strip_name_text = theme::TEXT_STRIP_BUTTON * scale;
     let eq_text = text("EQ")
         .size(strip_name_text)
         .color(if eq.enabled {
@@ -29520,10 +29851,10 @@ fn eq_popover(
             container(
                 row![
                     text(format!("{}", band + 1))
-                        .size(text_xs)
+                        .size(theme::TEXT_STRIP_BUTTON * scale)
                         .color(btn_text_color),
                     text(eq_type_short(b.band_type))
-                        .size(text_xs)
+                        .size(theme::TEXT_STRIP_BUTTON * scale)
                         .color(btn_text_color),
                 ]
                 .spacing(theme::SPACE_TIGHT)
@@ -29534,6 +29865,7 @@ fn eq_popover(
         )
         .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
         .width(Length::Fill)
+        .height(Length::Fixed(btn_h))
         .style(theme::outline_button(active, color));
         if has_other {
             btn = btn.on_press(Message::ToggleEqTypeMenu(cid, band));
@@ -30212,8 +30544,9 @@ fn fx_header_row(
         row![
             iced::widget::button(strip::centered_label_auto(
                 if on { "ON" } else { "OFF" },
-                theme::TEXT_XS * scale
+                theme::TEXT_STRIP_BUTTON * scale
             ))
+            .height(Length::Fixed(totalcontrol_layout::BUTTON_H * scale))
             .padding([0.0, theme::SPACE_MD * scale])
             .style(theme::toggle_button(on, theme::ACCENT))
             .on_press(toggle),
@@ -32012,7 +32345,7 @@ fn control_room_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::Di
     use std::rc::Rc;
 
     let draft = &state.control_room;
-    let text_size = state.dialog_text_size;
+    let text_size = state.settings_text_size;
     let f = text_size / 14.0;
 
     let mono_choices = mono_input_choices(state);
@@ -38850,6 +39183,10 @@ mod tests {
 
         let _ = update(&mut state, Message::PlaybackMsProcChanged(0, true));
         assert!(state.device.playbacks()[0].ms_proc);
+
+        let _ = update(&mut state, Message::PlaybackPhaseChanged(0, true));
+        assert!(state.device.playbacks()[0].phase);
+        assert!(!state.device.playbacks()[1].phase, "playback phase is per-side");
 
         // Pitch is a Device-path control: it reaches the device in Fixed mode.
         state.engine_rate_mode = EngineRateMode::Fixed;

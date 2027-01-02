@@ -1122,6 +1122,10 @@ When unzoomed, the mixer fills the window height.
 Dragging a window edge rescales the strips live, up and down, in both
 the two-row and three-row layouts.
 Ctrl+wheel over the mixer zooms the content in steps.
+Ctrl+wheel over the settings window changes that window's text size.
+Ctrl+wheel over a debug log window changes that log's text size.
+Ctrl+wheel over the top bar changes the top bar's and the menus' text size.
+No other window's text changes, and the mixer size stays unchanged.
 Zoomed content keeps its size when the window is resized smaller; the
 page scrolls instead.
 Growing the window until it fits the zoomed content absorbs the zoom:
@@ -1602,7 +1606,9 @@ every channel of one type shows the same panel shape:
   `MS proc` and phase.
 - Inputs from channel 9 on: `stereo`, `width`, `send FX`, `MS proc` and
   phase.
-- Software playback: like the top inputs but without microphone features.
+- Software playback: `stereo`, `width`, `send FX`, `MS proc` and
+  phase (`Ø L` / `Ø R`, each side independently) — the top inputs
+  without microphone features.
 - Hardware outputs: `stereo`, the reference dropdown, `return FX`, phase,
   `no trim`, `talkback` receive and `loopback`.
 
@@ -1639,7 +1645,10 @@ Notes:
 - `loopback` makes this output's signal available on its input channel, so
   recording software can capture what the output plays. The input meter keeps
   showing the physical input; the loopback signal is only in the record path.
-  `no trim` and `talkback` receive are host-side settings.
+  `no trim` and `talkback` receive are host-side settings. Both buttons
+  stand at the bottom of the output panel, just under a separator
+  line. A second separator line stands
+  under the top button row of every channel settings panel.
 
 On/off controls sit at the left of their row. Engaged switches light orange
 (`48V`, `stereo`, `autoset`, `inst`, and others) or green (phase).
@@ -2183,13 +2192,15 @@ second row of tabs directly under the settings window's tab row.
 
 The settings window's **TotalControl** tab has a **BACKGROUND** section with a
 **Dialog text size** list: 12, 13, 14, 15, 16, 18 or 20 pt, 14 pt by
-default. The choice sets the text size in every settings page — the
-settings window's tabs, ARC and Channel Layout — and
-takes effect at once. It does not change the mixer zoom. The mixer window's
-top bar follows this setting instead of the mixer zoom: its labels run
-2 pt larger than the chosen size, and the bar itself grows and shrinks
-with the setting. The choice is
-saved in the GUI config, so each window keeps its own size.
+default. The choice sets the text size of the settings window — every
+settings page: the tabs, ARC and Channel Layout — and takes effect at
+once. It does not change the mixer zoom or any other window's text.
+The mixer window's top bar has its own dialog text size instead of
+the mixer zoom: its labels run 2 pt larger than that size, and the
+bar itself grows and shrinks with it; Ctrl+wheel over the top bar
+changes it. Each debug log window likewise keeps its own text size,
+changed by Ctrl+wheel over the log. Every window's choice is saved
+in the GUI config.
 
 `Reset Mix` lists the standard mixes:
 
@@ -2835,7 +2846,7 @@ shipped values at zoom 1 are:
 | Field | Value | Meaning |
 |---|---:|---|
 | `strip_w` | 90 | Strip width |
-| `strip_h` | 350 | Strip height |
+| `strip_h` | 360 | Strip height |
 | `strip_gap` | 5 | Gap between neighbouring strips in a row |
 | `content_x` | 6 | Left inset of the content box |
 | `content_w` | 78 | Content box width |
@@ -3214,8 +3225,8 @@ and `Peak hold`. Leave `MIDI Out` on `None` when no feedback is needed;
 the controller still works, but its channel block is not marked as the
 remote target.
 `Show MIDI debug log` opens the MIDI traffic in its own floating window,
-which you can move outside the mixer window; it carries `Clear`, `Copy`
-and `Close`, and closing it unchecks the box.
+which you can move outside the mixer window; it carries `Clear` and
+`Copy`, and closing it with the window's close unchecks the box.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
 the `ARC USB Settings` tab of `Options > ARC`, not in the

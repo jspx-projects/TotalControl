@@ -612,6 +612,16 @@ pub fn empty_slot(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// A thin horizontal separator rule (the settings slideout's zone
+/// lines, GUI-SPEC §4): a one-pixel bar in the border colour,
+/// drawn across the panel content width.
+pub fn separator_line(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(border())),
+        ..container::Style::default()
+    }
+}
+
 /// The FX column's header band: the panel surface lifted one step, so the
 /// effect name and its on switch read as that panel's title bar. TotalMix
 /// draws the same three-step relationship inside one FX panel — lightest
@@ -875,7 +885,10 @@ pub fn db_slider(
 
 /// Shared outline switch: when engaged the text and border take `color`
 /// while the face stays dark, so it reads as a state outline rather than a
-/// filled pill.
+/// filled pill. The border is drawn over the button's outer edge (the
+/// quad snaps to the pixel grid), never around the button outside its
+/// bounds: an outline must not make the button larger than its
+/// neighbours.
 fn outline_toggle(
     active: bool,
     color: Color,
@@ -908,7 +921,7 @@ fn outline_toggle(
                 radius: RADIUS_SM.into(),
             },
             shadow: Shadow::default(),
-            snap: false,
+            snap: true,
         }
     }
 }
@@ -968,7 +981,7 @@ pub fn master_button(
                 radius: RADIUS_SM.into(),
             },
             shadow: Shadow::default(),
-            snap: false,
+            snap: true,
         }
     }
 }
@@ -1484,6 +1497,19 @@ pub fn tabbed_page(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// The page-colour generic area above a tab strip: the page surface
+/// the selected top tab joins, square-cornered, standing over the
+/// black backing of the strip below it (GUI-SPEC §16.10).
+pub fn tabbed_header(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+        ..Default::default()
+    }
+}
+
 /// One cell of a 2-way segmented switch (`sidebar::segmented_row`).
 ///
 /// The option the switch currently points at gets a raised graphite fill
@@ -1649,7 +1675,7 @@ pub fn chip_button(open: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
                 radius: RADIUS_MD.into(),
             },
             shadow: Shadow::default(),
-            snap: false,
+            snap: true,
         }
     }
 }

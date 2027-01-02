@@ -651,7 +651,12 @@ impl<'a> RowDef<'a> {
 
 /// One item inside a section.
 pub enum DialogItem<'a> {
-    Subsection(String),
+    /// A subsection heading (level 3): italic secondary text, with an
+    /// optional short tooltip on the heading.
+    Subsection(String, Option<String>),
+    /// Explicit extra height in dialog-text line heights: it adds its
+    /// height and takes no part in the gap matrix.
+    Gap(f32),
     Row(RowDef<'a>),
     /// A row of buttons centred in the second stack.
     Buttons(Vec<Attached<'a>>),
@@ -746,7 +751,7 @@ fn compute_stacks(sections: &[DialogSection<'_>], text_size: f32) -> Stacks {
     for section in sections {
         for item in &section.items {
             match item {
-                DialogItem::Subsection(_) => {}
+                DialogItem::Subsection(..) | DialogItem::Gap(_) => {}
                 DialogItem::Buttons(buttons) => {
                     let total: f32 = buttons.iter().map(|b| b.width).sum::<f32>()
                         + theme::SPACE_XL * (text_size / 14.0)
@@ -1011,17 +1016,22 @@ pub fn sections_height(sections: &[DialogSection<'_>], text_size: f32) -> f32 {
                 Prev::None => 0.0,
                 Prev::Section => theme::DIALOG_SECTION_BELOW_EM * text_size,
                 Prev::Subsection => match item {
-                    DialogItem::Subsection(_) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
+                    DialogItem::Gap(_) => 0.0,
+                    DialogItem::Subsection(..) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
                     _ => theme::DIALOG_SECTION_BELOW_EM * text_size,
                 },
                 Prev::Row => match item {
-                    DialogItem::Subsection(_) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
+                    DialogItem::Gap(_) => 0.0,
+                    DialogItem::Subsection(..) => theme::DIALOG_SUBSECTION_GAP_EM * text_size,
                     _ => theme::DIALOG_ROW_GAP_EM * text_size,
                 },
             };
             height += gap;
             match item {
-                DialogItem::Subsection(_) => {
+                DialogItem::Gap(em) => {
+                    height += em * text_size;
+                }
+                DialogItem::Subsection(..) => {
                     height += (text_size + 2.0) * 1.3;
                     prev = Prev::Subsection;
                 }
@@ -1107,7 +1117,11 @@ pub fn render_dialog<'a>(
         let mut started_items = false;
         for item in items {
             match item {
-                DialogItem::Subsection(title) => {
+                DialogItem::Gap(em) => {
+                    body = body.push(Space_height(em * text_size));
+                    started_items = true;
+                }
+                DialogItem::Subsection(title, tip) => {
                     let gap = match prev {
                         Prev::None => 0.0,
                         Prev::Section => theme::DIALOG_SECTION_BELOW_EM,
@@ -1116,7 +1130,16 @@ pub fn render_dialog<'a>(
                     if gap > 0.0 {
                         body = body.push(Space_height(gap * text_size));
                     }
-                    body = body.push(subsection(title, text_size));
+                    let mut heading = subsection(title, text_size);
+                    if let Some(tip) = tip {
+                        heading = strip::hint_at(
+                            heading,
+                            tip,
+                            text_size / 14.0,
+                            text_size,
+                        );
+                    }
+                    body = body.push(heading);
                     prev = Prev::Subsection;
                     started_items = true;
                 }

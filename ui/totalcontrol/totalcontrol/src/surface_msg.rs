@@ -57,6 +57,7 @@ pub enum Message {
     ChannelWidthChanged(ChannelId, f32),
     InputMsProcChanged(usize, bool),
     PlaybackMsProcChanged(usize, bool),
+    PlaybackPhaseChanged(usize, bool),
     An12Changed(bool),
     InputLinkChanged(bool),
     EqForRecordChanged(bool),
@@ -508,6 +509,9 @@ pub fn translate(
         Message::PlaybackMsProcChanged(idx, on) => {
             let _ = rec.set_playback_ms_proc(*idx, *on);
         }
+        Message::PlaybackPhaseChanged(idx, on) => {
+            let _ = rec.set_playback_phase(*idx, *on);
+        }
         Message::An12Changed(on) => {
             let _ = rec.set_an12(*on);
         }
@@ -739,18 +743,31 @@ fn translate_toggle(
             }
         }
         RmeToggle::Phase(cid) => {
-            let (block, idx) = kind_block(cid);
             let cur = match cid {
                 ChannelId::Input(i) => scene.inputs.get(i).is_some_and(|c| c.phase),
                 ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.phase),
                 ChannelId::Output(i) => scene.outputs.get(i).is_some_and(|c| c.phase_l),
             };
-            rec.records.push(channel_record(block, idx as u8, 0x0007, if cur { 0.0 } else { 1.0 }));
+            match cid {
+                ChannelId::Input(i) => {
+                    let _ = rec.set_phase(i, !cur);
+                }
+                ChannelId::Playback(i) => {
+                    let _ = rec.set_playback_phase(i, !cur);
+                }
+                ChannelId::Output(i) => {
+                    let _ = rec.set_output_phase(i, !cur);
+                }
+            }
         }
         RmeToggle::PhaseRight(cid) => {
             if let ChannelId::Input(i) = cid {
                 let cur = scene.inputs.get(i ^ 1).is_some_and(|c| c.phase);
                 let _ = rec.set_input_phase_right(i, !cur);
+            }
+            if let ChannelId::Playback(i) = cid {
+                let cur = scene.playbacks.get(i ^ 1).is_some_and(|c| c.phase);
+                let _ = rec.set_playback_phase(i ^ 1, !cur);
             }
         }
         RmeToggle::Phantom(idx) => {

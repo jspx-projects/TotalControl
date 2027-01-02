@@ -171,6 +171,8 @@ pub enum WriteOp {
     InputMsProc { channel: usize, on: bool },
     /// One playback M/S coding switch.
     PlaybackMsProc { channel: usize, on: bool },
+    /// One playback phase switch.
+    PlaybackPhase { channel: usize, on: bool },
     /// One input phase switch.
     Phase { channel: usize, on: bool },
     /// One output phase switch.
@@ -243,6 +245,7 @@ impl WriteOp {
             | WriteOp::Autoset { .. }
             | WriteOp::InputMsProc { .. }
             | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::PlaybackPhase { .. }
             | WriteOp::Phase { .. }
             | WriteOp::OutputPhase { .. }
             | WriteOp::RefLevel { .. }
@@ -447,6 +450,7 @@ impl WriteOp {
                 | WriteOp::Autoset { .. }
                 | WriteOp::InputMsProc { .. }
                 | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::PlaybackPhase { .. }
                 | WriteOp::Phase { .. }
                 | WriteOp::OutputPhase { .. }
                 | WriteOp::RefLevel { .. }
@@ -534,6 +538,9 @@ impl WriteOp {
             WriteOp::InputMsProc { channel, on } => device.set_input_ms_proc(*channel, *on),
             WriteOp::PlaybackMsProc { channel, on } => {
                 device.set_playback_ms_proc(*channel, *on)
+            }
+            WriteOp::PlaybackPhase { channel, on } => {
+                device.set_playback_phase(*channel, *on)
             }
             WriteOp::Phase { channel, on } => device.set_phase(*channel, *on),
             WriteOp::OutputPhase { channel, on } => device.set_output_phase(*channel, *on),
@@ -684,6 +691,7 @@ impl WriteOp {
             | WriteOp::Autoset { .. }
             | WriteOp::InputMsProc { .. }
             | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::PlaybackPhase { .. }
             | WriteOp::Phase { .. }
             | WriteOp::OutputPhase { .. }
             | WriteOp::RefLevel { .. }
@@ -776,6 +784,7 @@ impl WriteOp {
             | WriteOp::Autoset { .. }
             | WriteOp::InputMsProc { .. }
             | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::PlaybackPhase { .. }
             | WriteOp::Phase { .. }
             | WriteOp::OutputPhase { .. }
             | WriteOp::RefLevel { .. }

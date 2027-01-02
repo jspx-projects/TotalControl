@@ -14443,6 +14443,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .device
                 .submit_now(WriteOp::PlaybackMsProc { channel, on })
                 .is_ok(),
+            (1, 0x0007) => self
+                .device
+                .submit_now(WriteOp::PlaybackPhase { channel, on })
+                .is_ok(),
             (0, 0x0007) => self.device.submit_now(WriteOp::Phase { channel, on }).is_ok(),
             (2, 0x0007) => self.device.submit_now(WriteOp::OutputPhase { channel, on }).is_ok(),
             (0, 0x0004) | (2, 0x0004) => self

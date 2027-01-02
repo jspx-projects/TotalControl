@@ -70,7 +70,7 @@ impl Rect {
 /// Full strip width at zoom 1.0.
 pub const STRIP_W: f32 = 90.0;
 /// Full strip height at zoom 1.0.
-pub const STRIP_H: f32 = 350.0;
+pub const STRIP_H: f32 = 360.0;
 /// Horizontal content inset at zoom 1.0.
 pub const CONTENT_X: f32 = 6.0;
 /// Content width at zoom 1.0.
@@ -88,9 +88,9 @@ pub const PAN_W: f32 = 54.0;
 pub const PAN_H: f32 = 54.0;
 pub const BUTTON_W: f32 = 38.0;
 pub const BUTTON_GAP: f32 = 2.0;
-pub const BUTTON_H: f32 = 19.0;
+pub const BUTTON_H: f32 = 20.0;
 pub const READOUT_H: f32 = 19.0;
-pub const MIDDLE_H: f32 = 200.0;
+pub const MIDDLE_H: f32 = 210.0;
 pub const DB_X: f32 = 20.0;
 pub const DB_W: f32 = 38.0;
 pub const DB_READOUT_H: f32 = 15.0;
@@ -1562,9 +1562,11 @@ pub const SLIDEOUTS: Slideouts = Slideouts {
     tight_gap: 2.0,
     pad: 8.0,
     guard: 8.0,
-    header_h: 18.2,
+    // The one mixer button height: the front M/S/CUE button height
+    // (BUTTON_H). Header and section-row slideout buttons take it too.
+    header_h: BUTTON_H,
     ham_w: 23.66,
-    section_row_h: 17.0,
+    section_row_h: BUTTON_H,
     plot_top_gap: 2.0,
     plot_gap: 8.0 / 3.0,
     knob_gap: 5.5357,
@@ -1838,12 +1840,12 @@ mod tests {
         approx(rect(&l, ElementPlacement::Name).y, CONTENT_Y);
         approx(rect(&l, ElementPlacement::Pan).y, 19.0);
         approx(rect(&l, ElementPlacement::ButtonLeft).y, 74.0);
-        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 94.0);
-        approx(rect(&l, ElementPlacement::Meter).y, 114.0);
-        approx(rect(&l, ElementPlacement::Fader).y, 114.0);
-        approx(rect(&l, ElementPlacement::Level).y, 315.0);
+        approx(rect(&l, ElementPlacement::ReadoutLeft).y, 95.0);
+        approx(rect(&l, ElementPlacement::Meter).y, 115.0);
+        approx(rect(&l, ElementPlacement::Fader).y, 115.0);
+        approx(rect(&l, ElementPlacement::Level).y, 326.0);
         let submix = rect(&l, ElementPlacement::Submix);
-        approx(submix.y, 331.0);
+        approx(submix.y, 341.0);
         approx(submix.bottom(), STRIP_H);
     }
 

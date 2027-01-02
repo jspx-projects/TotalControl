@@ -498,6 +498,21 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Playback, FieldId::Phase) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Playback(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_playback_phase(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("playback {index} phase write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             (Family::Playback, FieldId::FxSend) => {
                 let Value::Number(db) = value else {
                     return WriteOutcome::Rejected;

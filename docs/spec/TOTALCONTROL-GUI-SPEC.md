@@ -279,7 +279,7 @@ height, and its rows line up with the full strip's rows: the mute button
 sits on the button row, the second button on the readout row below it,
 and the meter starts at the same y with the same height as the full
 strip's fader canvas. A Settings, EQ, Dynamics, Trim or Route panel opens beside the strip at
-that same height. The standard height is 350 px at scale 1.0.
+that same height. The standard height is 360 px at scale 1.0.
 
 ### 1.1 Options menu
 
@@ -537,7 +537,9 @@ BACKGROUND has a `Dialog text size` listbox.
 The listbox offers 12, 13, 14, 15, 16, 18 and 20 pt.
 The default is 14 pt.
 The choice is GUI config (STATE-SPEC §6).
-One value drives every settings page (§16.11.1).
+One value drives every page of the settings window (§16.11.1).
+It is the settings window's own value.
+The mixer window and each debug log window carry their own text size (§1.1).
 
 DEVICE HANDLING holds the always-init checkbox as its only option; the
 checkbox is hidden on UC models. It is a TCS setting.
@@ -585,15 +587,20 @@ Option rows use the wider dialog spacing.
 The MIDI page carries a master block and two sections.
 The master block has no section heading.
 It carries `Standalone MIDI`, `Enable MIDI Control` and `Show MIDI debug log`.
+The master switches address the MIDI part as a whole, not a controller slot.
+They stand in the generic area on the page surface above the controller tabs, in no tab page (§16.10).
 The first heading carries no extra space above it (§16.11, level 3).
 Each debug log is a floating window of its own, movable outside the mixer window; neither log is docked into a mixer window.
+Log text stands at that log window's own text size, never at the mixer zoom and never at another window's size (§1.1).
+Opening, resizing, moving or focusing a log window never changes the mixer window's size, position or zoom (§16.10).
 `Show MIDI debug log` is checked while the MIDI log window is open.
-Closing the log window, by its Close button or its window close, unchecks the box.
+Closing the log window with its window close unchecks the box.
 The OSC log follows the same law with `Show OSC debug log`.
-Each log window carries `Clear`, `Copy` and `Close` buttons; `Copy` puts the log lines on the clipboard, newest first.
+Each log window carries `Clear` and `Copy` buttons and no close button of its own; the window's own close closes it. `Copy` puts the log lines on the clipboard, newest first.
 Switching OSC or the MIDI part off stops its traffic; the log window stays open until closed.
 
 The MIDI controller section carries the controller selection.
+Its heading names the shown slot: `Controller 1` to `Controller 4`.
 Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 
 | Control | Form |
@@ -601,15 +608,20 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 | Enable MIDI Control | checkbox, master switch of the MIDI part; enables the Controller section |
 | Show MIDI debug log | checkbox |
 | Standalone MIDI | checkbox, master block (TO-BE, E32) |
-| Controller tabs `1`–`4` | tab strip at the head of the Controller section: the settings page the rows below configure, with its `In Use` checkbox |
+| Master block | generic area on the page surface above the controller tabs (§16.10): `Standalone MIDI`, `Enable MIDI Control`, `Show MIDI debug log` |
+| Controller tabs `1`–`4` | inner tab strip in the second row under the top strip (§16.10): the settings page the Controller rows below configure, with its `In Use` checkbox |
 | MIDI In | listbox: `None` plus one entry per USB MIDI port and per port of the open unit |
 | MIDI Out | listbox: `None` plus the same entries, for the selected slot's feedback |
 | Protocol | listbox: the Mackie Control definition, for the selected slot |
 
-While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Protocol options sections.
+While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out in the Controller section, Protocol options subsection included.
 Their row labels (`MIDI In`, `MIDI Out`, `Protocol`) dim with their controls.
-The Controller tabs are a plain tab strip in the same way as the ARC page's inner strip (§1.4.1): no frame and no rule.
-The selected tab takes the page surface and joins the rows below it: `In Use`, the port and protocol rows, the Protocol options section and the assignment table.
+The Controller tabs are the page's inner tab strip in the second row under the top strip, in the same way as the ARC tabs (§1.4.1, §16.10): no frame and no rule.
+The master block stands in the page-colour generic area above the tab row, joined to the selected top tab.
+The dark backing stands behind the tab row only, extending a little above the tabs.
+They stand on the dark backing with the top strip and around the page, showing between the tabs.
+The selected tab takes the page surface and joins the page below.
+The tabs select: `In Use`, the port and protocol rows, the Protocol options subsection and the assignment table.
 The strip is wider than the section below it.
 The page configures up to four MIDI controllers, one per slot.
 Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
@@ -644,11 +656,13 @@ The GUI presents and edits every entry.
 Device-domain choices are TCS settings (STATE-SPEC §7.1).
 A remote or standalone GUI's own-host choices are this GUI's GUI config (§6).
 
-The Protocol options section carries the selected definition's presentation.
+The Protocol options subsection carries the selected definition's presentation.
+It is a subsection heading (§16.11, level 3) inside the Controller section, one level below its heading.
 Its heading carries a tooltip naming the definition file: `Defined in <filename>`.
-The section carries the definition's `options` array in file order: checkboxes, radio pairs, listboxes, headings and buttons, with group headings and `requires` gray-out.
-Group headings inside the section are subsection headings (§16.11, level 3).
-The Key assignment table stands in the same section: one action picker per assignable control, when the definition carries an assignment table.
+The subsection carries the definition's `options` array in file order: checkboxes, radio pairs, listboxes, headings and buttons, with group `requires` gray-out.
+A group name inside the subsection is a plain label above its rows, in the primary colour at the dialog text size.
+Every group label but the first carries extra space above it; the first follows the subsection heading, which already carries space below it.
+The Key assignment table stands in the same subsection under its own plain label: one action picker per assignable control, when the definition carries an assignment table.
 An assignment picker offers the definition's action choices; actions the model does not carry are marked unavailable.
 Toggling a control applies immediately.
 An unavailable definition shows its reason as an information-only line in the MIDI controller section.
@@ -903,6 +917,12 @@ cell drag is in progress.
 
 - Every knob has the same near-black face, a step darker than the strip card,
   so its rim and arc read as colour against the card.
+- On every knob, the readout stands centred on the disc centre in both
+  directions: horizontally on the disc centre, and vertically as a block
+  (one line centred on the centre, or two lines centred as a pair). This
+  holds for plain, truncated, unit, two-line and scaled knobs alike. The
+  unit glyph of a unit knob is the only knob text off-centre: it stands
+  low in the disc by design.
 - A knob inside a slideout panel (EQ, Dynamics, Trim, Settings) is
   truncated when the layout document's `slideouts.knob_truncated`
   is on: its disc is cut along the chord between the sweep's ends,
@@ -912,9 +932,13 @@ cell drag is in progress.
   (§4.4). Strip knobs and FX column knobs always draw the full
   disc.
 - A **unit knob** is the second slideout knob type: it always draws
-  the full dark disc face, truncated or not, and its unit prints in
-  the label style just inside the bottom of the circle, under the
-  value. At the bottom only the black disc is drawn: no rim and no
+  the full dark disc face, truncated or not, out to the outer edge of
+  the rim outline: the black circle is as wide as the gray arc's
+  outline. Its readout stands
+  vertically centred on the disc centre, as on every knob; its unit
+  prints in the label style low inside the bottom of the circle,
+  under the value, clear of the centred readout so the two never
+  collapse into each other. At the bottom only the black disc is drawn: no rim and no
   arc segment stands there; the rim remains the arc through the
   top. Its row takes the full knob box (§2.8.8).
 - Every interactive knob draws a faint full-range track and a value arc from
@@ -1026,16 +1050,40 @@ There are two sizing families, one per surface:
 
 | Surface | Standard control height at scale 1 |
 |---|---|
-| Channel strip (`M`/`S`/`CUE`, submix box) | 19 px |
+| Channel strip (`M`/`S`/`CUE`) | 20 px |
+| Channel strip (submix box) | 19 px |
 | Channel strip overlay slots (`T`, gear, `EQ`, `D`, collapse) | 22 px |
-| Settings slideout (buttons and dropdowns) | 24 px |
+| Settings slideout (buttons and dropdowns) | 20 px (the front button height) |
 
+Every button face in a slideout panel takes the front button height and font:
+`BUTTON_H` (20 px at scale 1) and `TEXT_STRIP_BUTTON` (12 px at scale 1), the
+`M`/`S`/`CUE` face size.
+Header buttons, section-row buttons and panel buttons and dropdowns
+alike take both.
+Exceptions: the collapse (minimize) button, lower, occupying its slot;
+a button with two text rows, two rows tall;
+the control strip buttons, scaled-up versions of the front buttons (§2.5 table, sidebar Control Room panel).
+The overlay tab slots (`T`, gear, `EQ`, `D`, collapse) keep their slot height.
+In a slideout panel, neighbouring button faces keep a minimum distance of
+one pixel more than the strip row gap (`ROW_GAP` + 1: 2 px at scale 1), and
+the lowest button keeps that distance as its guard from the panel edge.
+The strip face keeps `ROW_GAP`; the larger minimum is slideouts only.
+The top separator rule of a settings slideout stands one slideout row
+gap (`slideouts.row_gap`: 4 px at scale 1) below the buttons row, and
+the strip funding (`middle_h`/`strip_h`) keeps the unaligned stack
+below it at least that far under the rule. Every separator rule takes
+the border colour, the same on input, playback and output panels, and
+extends halfway from the content width toward each strip edge. The
+bottom separator rule on hardware outputs stands the same gap over the
+top button of the talkback/loopback group.
 Standard controls use one width per stack or panel: a single button spans it;
 a pair in one row splits it with one gap. Menu rows share the menu width.
 Black button faces use a raised near-black, one step lighter than the page
 and rail black.  Engaged channel `M`, `S` and `CUE` buttons are outlines, not
 filled pills: the face stays dark, and the border and text take mute blue,
 solo yellow or cue green respectively.
+An outline button's border is drawn over the button's outer edge, inside
+its bounds: the outline never enlarges the button beyond its face.
 Slideout tabs (`T`, gear, `EQ`, `D`) and the channel minimize button keep
 their fixed glyph column; their faces extend to the channel's right edge
 (§2.4). Compact navigation and utility buttons keep their own fixed or
@@ -1289,7 +1337,7 @@ the column and `r` the row within that area; `r` is omitted when the area has
 one row.  `TC1` is the name, `TL3` the left button of the third Top row and
 `MR4` the fourth element of the right Middle stack.
 
-The shipped strip is 90 px wide and 350 px tall at zoom 1.0.  The Top, Middle
+The shipped strip is 90 px wide and 360 px tall at zoom 1.0.  The Top, Middle
 and B1 rows use a content box inset on the left, right and top; there is no
 bottom inset.  B2 spans the full card width at the bottom edge.  The
 slideout-tab and minimize faces are the right-hand exception: their glyphs
@@ -1311,6 +1359,14 @@ The fit scale is clamped to `0.375..3.0`.
 Below the clamped minimum the mixer page scrolls vertically.
 There is no manual zoom control.
 Ctrl+wheel over the mixer steps the content scale by a factor of 1.05.
+Text scaling is specific per window.
+Ctrl+wheel over the settings window steps that window's text size to the next offered size.
+Ctrl+wheel over a debug log window steps that log window's own text size.
+Ctrl+wheel over the mixer window's top bar steps the mixer window's dialog text size: the top bar and the menus and modals hosted in the mixer window.
+No other window's text size changes.
+A dialog window's wheel step never changes the mixer scale, the sidebar scale or any window size.
+The `Dialog text size` listbox in the settings window sets the settings window's size.
+The surface under the wheel decides what zooms.
 Ctrl+wheel zoom sets the zoom floor: an absolute content scale,
 clamped to `0.375..3.0`.
 The UI scale is the larger of the fit scale and the zoom floor.
@@ -1335,7 +1391,7 @@ A window resize never changes the sidebar scale.
 The sidebar width is fixed at 162 logical pixels times its scale.
 It has no resize drag.
 The Options, device and Assign popup menus draw at the
-dialog text size; their placement follows the top bar's dialog scale.
+mixer window's dialog text size; their placement follows the top bar's dialog scale.
 They do not follow the fit scale or the zoom floor.
 Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
@@ -1558,10 +1614,11 @@ value by the same delta.  Face values print at two point sizes before the
 knob's font scale: 15 pt for a label of four characters or fewer, and one
 uniform 13 pt for every longer label, one line or two, so values of
 different lengths read at one size. The strip pan/balance knob prints
-its readout one point below its tier. A unit knob (§2.1) prints its
-unit in the label style just inside the bottom of its full disc,
-under the value; the value block stands high of the disc centre to
-leave it room. The unit knobs are the Dynamics shared gain, attack
+its readout one point below its tier. A unit knob (§2.1) keeps its
+readout vertically centred on the disc centre like every knob and
+prints its unit in the label style low inside the bottom of its
+full disc — the black circle out to the outer edge of the rim
+outline — under the value. The unit knobs are the Dynamics shared gain, attack
 and release knobs (`dB`, `ms`, `ms`, §6) and the settings send FX
 knob (`dB`, §4). No other knob carries a unit.
 
@@ -1699,11 +1756,17 @@ starts at the top of the Dynamics slot, aligned with the start of
 the strip's `D` tab, the second slot from the bottom of the tab
 stack.  The phase buttons stand centred on the level row, aligned
 with the collapse button centred in its slot above the submix row.
+A thin separator rule in the border colour stands one slideout row
+gap (§2.5) below the buttons row on every panel, with at least that
+gap again between the rule and the stack below it, setting the aligned
+top zone off from the unaligned stack. On hardware outputs the talkback/loopback
+group is the second exception: it is laid out from the panel bottom
+upward (§4.2), under a second separator rule.
 
 The `stereo` button stands at the slideout header height
-(`slideouts.header_h`) at the header top (`slideouts.header_top`),
-centred on the strip's title row, as on the other slideouts. Every
-other button and dropdown is one control height (24 px at scale 1).
+(`slideouts.header_h`, the one button height of §2.5) at the header top (`slideouts.header_top`),
+centred on the strip's title row, as on the other slideouts.
+Every button and dropdown in the panel takes the front button height and font (§2.5).
 Knobs take the full strip knob size (the pan knob's box, truncated
 as in §4.4), not the smaller EQ/Dynamics slideout knob scale. The
 send FX knob is a unit knob (§2.8.8): full disc with `dB` just
@@ -1746,8 +1809,8 @@ row gap above the gain knob's box.
 | Settings (gear) tab | `width` (one knob pitch above send FX) | `Ø L` `Ø R` |
 | First knob above MS proc | `send FX` | `no trim` |
 | Dynamics tab | `MS proc` | space |
-| Level readout | space | `talkback` |
-| Panel bottom | space | `loopback` |
+| Level readout | `Ø L` `Ø R` | space |
+| Panel bottom group | space | `talkback` above `loopback` |
 
 The Control Room output keeps its own reference group; `talkback`
 is omitted on Control Room channels.
@@ -1774,6 +1837,11 @@ is omitted on Control Room channels.
   `R' = (L - R) / 2`); the UC writes the matrix only. Software
   playback rewrites the matrix only on both devices. It is hidden
   on a mono input pair and on a split software-playback pair.
+- Software-playback phase is a pair of `Ø L` / `Ø R` buttons on the
+  level row, like the input phase pair; a split playback pair shows
+  a single `Ø`. Playback channels carry no phase register: the flag
+  is host state and negates that source's send-matrix coefficients,
+  including its FX send. Each side toggles independently.
 - The `ref.` label is shown only when the reference dropdown below
   it is shown. It stands above the dropdown, centred over the
   dropdown alone. The UC has no per-channel reference control, so
@@ -1792,9 +1860,15 @@ is omitted on Control Room channels.
   reference values are `-10 dBV`, `+4 dBu`, `Hi Gain`. Reference
   levels follow register groups: the three line-output pairs share
   one setting and the Phones/Main pair has its own.
-- The Talkback row is empty on Control Room channels. It stands
+- The talkback button is omitted on Control Room channels. It stands
   where the profile carries talkback receive, whether or not the
   unit carries the global talkback switch.
+- The bottom group (`talkback`, `loopback`) is laid out from the panel
+  bottom upward at the §2.5 minimum distance, `loopback` lowest with
+  that distance as its guard from the panel edge; it does not stand on
+  the level-readout slot. A separator rule stands just above the group
+  on hardware outputs only, one separator gap (§2.5) over its top
+  button.
 - The Send FX knob mirrors the thin FX fader on the strip; the
   Return FX knob mirrors the thin fader on outputs. One value, two
   views.
@@ -2543,7 +2617,7 @@ the document governs them: no plot styles its own graphical area.
 The layout document is the theming surface of the mixer; a plot
 style saved there applies to every graphical area at once.
 
-The panel is exactly the standard strip height (350 px at scale 1,
+The panel is exactly the standard strip height (360 px at scale 1,
 `STRIP_H`). The top inset is the header top (`EQ_TOP`), the
 bottom guard is `FLYOUT_PAD`, the six inter-row gaps, the
 header row (`EQ_HEADER_H`) and type row (`EQ_TYPE_ROW_H`, their
@@ -3947,7 +4021,10 @@ Remote shows the listening endpoint and the connected client addresses, with a
 copy action. Mixer GUI is a `Show TotalControl GUI` checkbox bound to the persisted
 Show GUI preference (STATE-SPEC §7.3, default on). Checking it saves the choice on
 and launches the GUI or shows the running one's window; unchecking saves the choice
-off and hides the GUI window. The choice governs visibility only: the same-host GUI
+off and hides the GUI window. The GUI window itself is the same
+switch: closing or hiding the window from the GUI saves the choice
+off, and showing it saves the choice on, so the checkbox follows the
+window and the open/closed state persists across restarts. The choice governs visibility only: the same-host GUI
 process runs for the server's lifetime on this host regardless of it. A launched GUI
 is a pure client: it neither starts nor stops the server. A checkbox draws its box
 before its label.
@@ -4058,11 +4135,15 @@ regardless, except that the Control Room tab exists only on a unit with a
 Control Room surface. The tab strip lists one tab per page the served unit
 offers, under the same capability law as the Control Room menu entry.
 
-Two tabs carry their own inner tab strip directly under the top strip, with
-a slight spacer between the two rows: Channel Layout carries Inputs,
+Three tabs carry their own inner tab strip in a second row directly under the top strip, with
+a slight spacer between the two rows: MIDI carries its master block in the page-colour generic
+area over the four controller pages (§1.4), Channel Layout carries Inputs,
 Playbacks and Outputs (§1.4.2), and ARC carries the served
 menu definition's tabs (§1.4.1). Selecting another top tab replaces the
 whole page, inner strip included.
+A page may carry a generic area on the page surface directly under the top strip, joined to the selected top tab, above its inner tab strip.
+Options in the generic area are page-global; no inner tab's page carries them.
+The dark backing stands behind the inner tab strip, extending a little above its tabs, and connects with the border around the page.
 
 The Channel Layout tab shows the channel list beside the hide and colour
 sections for the selected channel, separated by a thin vertical rule (§1.4.2).
@@ -4299,6 +4380,7 @@ nor overlays it.
   Descending one level (section to subsection, subsection to row) takes
   0.15 line heights. Ascending to a section heading takes 1.5.
   A heading gap is one gap, not the heading space plus a row space.
+  A gap item adds its stated height above the item below it and takes no part in the matrix.
   All dialog spacing is a multiple of the dialog text size.
   The multiples are theme constants (`DIALOG_SECTION_GAP_EM`,
   `DIALOG_SECTION_BELOW_EM`, `DIALOG_SUBSECTION_GAP_EM`, `DIALOG_ROW_GAP_EM`).

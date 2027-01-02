@@ -159,10 +159,23 @@ pub struct GuiConfig {
     /// 1 = keep Main level, 2 = keep Main+Phones levels,
     /// 3 = keep all Control Room settings.
     pub snapshot_do_not_load: u8,
-    /// Settings-dialog text size in points (GUI-SPEC §16.11.1).
-    /// One value drives every settings dialog. Defaults to 14.
+    /// Mixer-window dialog text size in points (GUI-SPEC §16.11.1):
+    /// the top bar and the mixer-hosted menus and modals. Defaults
+    /// to 14.
     #[serde(default = "default_dialog_text_size")]
     pub dialog_text_size: f32,
+    /// The settings window's own text size. `None` (files written
+    /// before per-window sizes) seeds from `dialog_text_size`.
+    #[serde(default)]
+    pub settings_text_size: Option<f32>,
+    /// The MIDI debug log window's own text size. `None` seeds from
+    /// `dialog_text_size`.
+    #[serde(default)]
+    pub midi_log_text_size: Option<f32>,
+    /// The OSC debug log window's own text size. `None` seeds from
+    /// `dialog_text_size`.
+    #[serde(default)]
+    pub osc_log_text_size: Option<f32>,
 }
 
 impl Default for GuiConfig {
@@ -180,6 +193,9 @@ impl Default for GuiConfig {
             load_room_eq_with_snapshot: true,
             snapshot_do_not_load: 0,
             dialog_text_size: default_dialog_text_size(),
+            settings_text_size: None,
+            midi_log_text_size: None,
+            osc_log_text_size: None,
         }
     }
 }

@@ -29,7 +29,7 @@ use crate::widgets::pause_mark::{pause_mark, LETTER_GAP_RATIO};
 /// Full-strip height at scale 1.0.  Every full strip is pinned to this
 /// height (inputs, playback and outputs), and the Settings/Trim/EQ slideouts
 /// use the same value, so a slideout always matches the channel beside it.
-pub(crate) const STRIP_H: f32 = 350.0;
+pub(crate) const STRIP_H: f32 = 360.0;
 
 const SETTINGS_GLYPH: f32 = 17.0;
 /// Tab glyph size for the Trim/EQ/Dynamics slideout tabs, just under
@@ -283,13 +283,10 @@ pub(crate) const TITLE_TOP: f32 = totalcontrol_layout::CONTENT_Y;
 /// Height of the channel title row (`NAME_H` at scale 1).
 pub(crate) const TITLE_H: f32 = totalcontrol_layout::NAME_H;
 
-/// Height of the EQ slideout's row 1 at scale 1: the strip-name
-/// text (`TEXT_STRIP_NAME`, equal to `TITLE_H`) at the default
-/// line height, `1.3 × TITLE_H`. The EQ and hamburger button
-/// faces are this tall, so their text line box fills the face
-/// exactly and the glyphs sit centred on the face — at
-/// `TITLE_H` the line box overflows the face and the glyphs
-/// ride low, spilling past its bottom edge.
+/// Height of the EQ slideout's row 1 at scale 1: the one mixer
+/// button height (`BUTTON_H`, the front M/S/CUE height). The EQ
+/// and hamburger button faces are this tall and take the standard
+/// button font, like every slideout button face (GUI-SPEC §2.5).
 pub(crate) const EQ_HEADER_H: f32 = totalcontrol_layout::SLIDEOUTS.header_h;
 
 /// Width of the EQ slideout's hamburger button at scale 1: a little
@@ -939,7 +936,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
     };
     let field = container(
         text(label)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_STRIP_BUTTON * scale)
             .color(theme::text_sec())
             .wrapping(advanced_text::Wrapping::None),
     )

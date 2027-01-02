@@ -146,8 +146,11 @@ pub struct Knob<Message> {
     /// draws the full dark disc face even when `truncated_bottom`
     /// is set — only the black circle is drawn at the bottom, with
     /// no rim or arc segment there; the rim stays the truncated
-    /// arc through the top. The unit prints in the label style
-    /// just inside the bottom of the circle, under the value. The
+    /// arc through the top. The black disc extends to the outer
+    /// edge of the rim outline, as wide as the gray arc's outline.
+    /// The readout always stands vertically centred on the disc; the unit prints low in the label style
+    /// just inside the bottom of the circle, under the value,
+    /// clear of it so the two never collapse into each other. The
     /// Dynamics shared gain/attack/release knobs and the settings
     /// send FX knob carry units; every other knob leaves this
     /// `None`.
@@ -285,6 +288,18 @@ impl<Message> Knob<Message> {
         }
     }
 
+    /// Radius of the black face disc. A unit knob's disc extends to
+    /// the outer edge of the rim outline (`radius + border_w / 2`),
+    /// so the black circle is as wide as the gray arc's outline;
+    /// every other knob's disc ends at the rim's centre line.
+    fn face_radius(&self, radius: f32, border_w: f32) -> f32 {
+        if self.unit.is_some() {
+            radius + border_w / 2.0
+        } else {
+            radius
+        }
+    }
+
     fn label_layout(&self, bounds: Rectangle) -> LabelLayout {
         let (primary, secondary) = self.label_parts();
         let lines = if secondary.is_some() { 2 } else { 1 };
@@ -294,21 +309,15 @@ impl<Message> Knob<Message> {
             .max(secondary.map(|line| line.chars().count()).unwrap_or(0));
         let font_size = (Self::label_font_size(chars) + self.label_pt_delta) * self.font_scale;
         let line_height = font_size * 1.18;
-        // A unit knob's value block stands a little high, leaving
-        // the bottom of the disc to the unit printed under it.
-        let unit_shift = if self.unit.is_some() {
-            theme::TEXT_XS * self.font_scale * 0.55
-        } else {
-            0.0
-        };
+        // The readout block is always vertically centred on the
+        // disc centre, unit knob or not (GUI-SPEC §2.1).
         let center = self.knob_center(bounds);
         let max_width = (DIAMETER - 8.0) * self.scale;
         let min_width = 8.0 * self.scale;
         let cell = |line: &str, index: usize| {
             let width = (line.chars().count() as f32 * font_size * 0.62)
                 .clamp(min_width, max_width);
-            let y = center.y - unit_shift
-                + (index as f32 - (lines as f32 - 1.0) / 2.0) * line_height;
+            let y = center.y + (index as f32 - (lines as f32 - 1.0) / 2.0) * line_height;
             Rectangle {
                 x: center.x - width / 2.0,
                 y: y - line_height / 2.0,
@@ -664,6 +673,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             let center = self.knob_center(Self::local_bounds(bounds));
             let radius = (DIAMETER / 2.0) * self.scale;
             let border_w = BORDER_WIDTH * self.scale;
+            let face_radius = self.face_radius(radius, border_w);
             let tick_len = TICK_LEN * self.scale;
 
             let t = self.value_to_t(position_display);
@@ -722,7 +732,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     face_color,
                 );
             } else {
-                frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+                frame.fill(&Path::circle(center, face_radius.max(1.0)), face_color);
             }
             // Hover brightens the rim only slightly: a full white
             // ring swamped the value arc drawn on it (the default
@@ -900,6 +910,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                         ..base
                     },
                     size: layout.font_size.into(),
+                    line_height: text::LineHeight::Absolute(iced::Pixels(cell.height)),
                     align_x: text::Alignment::Center,
                     align_y: alignment::Vertical::Center,
                     ..canvas::Text::default()
@@ -911,8 +922,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             }
 
             // The unit indicator: the label style (secondary text
-            // at the small label size) just inside the bottom of
-            // the full disc.
+            // at the small label size) low inside the bottom of
+            // the full disc, moved down clear of the centred
+            // readout so value and unit never collapse into each
+            // other (GUI-SPEC §2.1).
             if let Some(unit) = &self.unit {
                 let unit_size = theme::TEXT_XS * self.font_scale;
                 let base = self.label_color.unwrap_or_else(theme::text_sec);
@@ -920,7 +933,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     content: unit.clone(),
                     position: iced::Point::new(
                         center.x,
-                        center.y + radius - unit_size * 0.95,
+                        center.y + face_radius - unit_size * 0.68,
                     ),
                     color: Color { a: dim * base.a, ..base },
                     size: unit_size.into(),
@@ -1270,10 +1283,10 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_knob_lifts_its_value_off_the_disc_centre() {
-        // A unit knob prints its unit just inside the bottom of
-        // the full disc, so the value block stands high of centre;
-        // a plain knob's value stays centred.
+    fn a_unit_knob_centres_its_value_on_the_disc() {
+        // The readout is always vertically centred on the disc,
+        // unit knob or not; the unit stands low inside the bottom
+        // of the full disc, clear of the centred value.
         let bounds = Rectangle {
             x: 0.0,
             y: 0.0,
@@ -1286,7 +1299,10 @@ mod tests {
         assert!((plain_y - BOX_SIZE / 2.0).abs() < 1e-3);
         k.unit = Some("dB".to_string());
         let unit_y = k.label_layout(bounds).primary.center().y;
-        assert!(unit_y < plain_y - 1.0, "unit value must stand high, got {unit_y}");
+        assert!(
+            (unit_y - plain_y).abs() < 1e-3,
+            "unit knob value must stay centred, got {unit_y} vs plain {plain_y}"
+        );
     }
 
     #[test]
@@ -1313,5 +1329,97 @@ mod tests {
         let layout = k.label_layout(bounds);
         let centre_y = layout.primary.y + layout.primary.height / 2.0;
         assert!((centre_y - (MARGIN + DIAMETER / 2.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn every_knob_kind_centres_its_readout_on_the_disc() {
+        // The law (GUI-SPEC \u00a72.1): on every knob kind \u2014 plain,
+        // truncated, unit, two-line, the pan knob's point offset, a
+        // scaled slideout knob \u2014 the readout stands centred on the
+        // disc in both directions: the cell centre horizontally, and
+        // the block (the line itself, or the midpoint of two lines)
+        // vertically.
+        let check = |k: &Knob<()>, bounds: Rectangle, what: &str| {
+            let layout = k.label_layout(bounds);
+            let disc = k.knob_center(bounds);
+            let primary = layout.primary.center();
+            assert!(
+                (primary.x - disc.x).abs() < 1e-3,
+                "{what}: readout x {} is not the disc centre x {disc}",
+                primary.x
+            );
+            let block_y = match layout.secondary {
+                Some(secondary) => (primary.y + secondary.center().y) / 2.0,
+                None => primary.y,
+            };
+            assert!(
+                (block_y - disc.y).abs() < 1e-3,
+                "{what}: readout block y {block_y} is not the disc centre y {}",
+                disc.y
+            );
+        };
+        let full = |scale: f32| Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: BOX_SIZE * scale,
+            height: BOX_SIZE * scale,
+        };
+        let mut plain = test_knob((0.0, 10.0), false);
+        plain.label = "0.0".into();
+        check(&plain, full(1.0), "plain");
+
+        let mut truncated = test_knob((0.0, 65.0), false);
+        truncated.label = "12.0".into();
+        truncated.truncated_bottom = true;
+        check(
+            &truncated,
+            Rectangle {
+                width: BOX_SIZE,
+                height: TRUNCATED_BOX_SIZE,
+                ..full(1.0)
+            },
+            "truncated",
+        );
+
+        let mut unit = test_knob((0.0, 10.0), false);
+        unit.label = "-0.0".into();
+        unit.truncated_bottom = true;
+        unit.unit = Some("dB".to_string());
+        check(&unit, full(1.0), "unit");
+
+        let mut two_line = test_knob((0.0, 65.0), false);
+        two_line.label = "12.0\n24.0".into();
+        check(&two_line, full(1.0), "two-line");
+
+        let mut pan = test_knob((-1.0, 1.0), false);
+        pan.label = "C".into();
+        pan.label_pt_delta = -1.0;
+        check(&pan, full(1.0), "pan point offset");
+
+        let mut scaled = test_knob((0.0, 65.0), false);
+        scaled.label = "-12.5".into();
+        scaled.truncated_bottom = true;
+        scaled.scale = 1.7;
+        scaled.font_scale = 1.53;
+        check(
+            &scaled,
+            Rectangle {
+                width: BOX_SIZE * 1.7,
+                height: TRUNCATED_BOX_SIZE * 1.7,
+                ..full(1.7)
+            },
+            "scaled truncated",
+        );
+    }
+
+    #[test]
+    fn a_unit_disc_reaches_the_rim_outer_edge() {
+        // A unit knob's black disc is as wide as the rim outline:
+        // out to the rim stroke's outer edge. Every other knob's
+        // disc ends at the rim's centre line.
+        let mut k = test_knob((0.0, 10.0), false);
+        assert!((k.face_radius(21.0, 1.5) - 21.0).abs() < 1e-6);
+        k.unit = Some("ms".to_string());
+        assert!((k.face_radius(21.0, 1.5) - 21.75).abs() < 1e-6);
     }
 }
