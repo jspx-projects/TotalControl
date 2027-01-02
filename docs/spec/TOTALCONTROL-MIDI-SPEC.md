@@ -184,6 +184,13 @@ The input URBs run only while an input substream is open. A bulk IN URB that
 completes with an error is submitted again, so the input stream does not stop
 on a transient error.
 
+Each device carries 4 input and 4 output substreams. Every open input
+substream receives every packet for its port (fan-out); the output work
+merges every triggered output substream onto the bulk endpoint, one chunk
+per substream per poll. A controller running in TCS therefore never hides
+the port from host consumers beside it, and host writes merge with the
+controller's feedback writes ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
+
 The output work takes one chunk from the rawmidi buffer per poll and writes it
 as one bulk transfer. Data is acknowledged when the transfer completes. On a
 failed transfer the driver logs a warning, clears a stalled endpoint and

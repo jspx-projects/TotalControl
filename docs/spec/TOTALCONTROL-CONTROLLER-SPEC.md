@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is pending implementation |
+| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is implemented in the kernel driver (multi-substream fan-out/merge), hardware verification open (§13) |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -111,8 +111,11 @@ ports. The bridge law: DIN input also reaches host MIDI consumers while
 TCS runs a controller on that port, and host writes to that port merge
 with the controller's feedback writes on DIN out. A DIN port with no
 controller configured is not opened by TCS; host software uses it
-directly. Whether the configured case forwards in addition to executing
-is the open item in §13.
+directly. The driver implements the configured case by fan-out and
+merge: each unit port carries several input and output substreams
+(MIDI-SPEC §4), so a host consumer beside a running TCS controller
+receives the same DIN input and its writes merge with feedback.
+Hardware verification of that behaviour is the open item in §13.
 
 The unit firmware can execute a Mackie surface on DIN itself. The
 standalone-MIDI gate enables that firmware execution. Gate on: the unit
@@ -838,8 +841,8 @@ action, a new state or a new behaviour.
 | open | Extender linking: several surface instances forming one fader block |
 | open | Validation of the `sysex` control kind against a live SysEx controller |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
-| open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
-| open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
+| implemented, verification open | DIN bridge forwarding while a controller runs (§2.1): the driver fans DIN input out to every open input substream and merges every triggered output substream (MIDI-SPEC §4). Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
+| implemented, verification open | Rawmidi port coexistence (§2.1): several clients open substreams of one unit port side by side (MIDI-SPEC §4), so no exclusive capture stands between the engine, the bridge and a DAW. Deciding test: a second-opener open against a DAW-held unit port |
 | open | Standalone-MIDI gate forwarding (§2.1): with the firmware gate on, DIN Mackie input executes in the unit and must not also execute in TCS. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present or absent on the host port, and a fader move from the surface moves the mixer once or twice. The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |
 
 ## 14. Code map
