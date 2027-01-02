@@ -589,31 +589,40 @@ Its heading carries the tooltip `Use a MIDI controller to control the mixer.`.
 
 | Control | Form |
 |---|---|
-| Enable MIDI | checkbox, master switch of the MIDI part |
+| Enable MIDI Control | checkbox, master switch of the MIDI part; enables the Controller section |
 | Show MIDI debug log | checkbox |
 | Standalone MIDI | checkbox, master block (TO-BE, E32) |
-| Controller | listbox: one entry per USB MIDI port and per port of the open unit |
-| MIDI In / MIDI Out | two checkboxes for the selected controller |
-| Protocol | listbox: the Mackie Control definition |
+| Controller tabs `1`–`4` | tab strip at the head of the Controller section: the settings page the rows below configure, with its `In Use` checkbox |
+| MIDI In | listbox: `None` plus one entry per USB MIDI port and per port of the open unit |
+| MIDI Out | listbox: `None` plus the same entries, for the selected slot's feedback |
+| Protocol | listbox: the Mackie Control definition, for the selected slot |
 
-While the MIDI part is disabled, every control below `Enable MIDI` is grayed out for the MIDI controller and Controller options sections.
-The controller listbox shows every USB MIDI port and the open unit's own ports, named `Card Name — MIDI 1`; cards without MIDI ports never appear.
+While the MIDI part is disabled, every control below `Enable MIDI Control` is grayed out for the Controller and Controller options sections.
+The page configures up to four MIDI controllers, one per slot.
+Each slot is an independent settings page: its In Use state, MIDI In port, MIDI Out port, protocol and options are stored per slot and remembered when another slot is selected.
+The tab strip selects the slot; the rows below it show and edit that slot's stored settings.
+`In Use` activates the slot.
+An active slot with MIDI In `None` receives nothing.
+An active slot with MIDI Out `None` controls without feedback, and its channel block is not marked as the remote target.
+Choosing a MIDI In port already assigned to another slot moves that port to the selected slot.
+The MIDI In and MIDI Out listboxes show every USB MIDI port and the open unit's own ports, named `Card Name — MIDI 1`; cards without MIDI ports never appear.
 The best candidates come first: devices whose name matches a definition, then the unit's own ports, then the remaining USB MIDI devices.
 Nothing is hidden, so an unknown controller stays selectable.
-The RME ARC USB never appears in the list.
+The RME ARC USB never appears in either listbox.
 The MIDI page carries no ARC controls.
 The ARC USB surface has its own assignment tab (§1.4.1).
 The protocol listbox carries only the Mackie Control definition for now.
 The ARC definition never appears in the protocol listbox.
 TCS serves the served unit's ALSA card id on the `midi` settings page ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9).
 The GUI matches its discovered unit ports against the served card id.
-With `Enable MIDI` on, each checked MIDI In port runs one controller instance with its own protocol; its feedback goes to the same port's MIDI Out when that is checked.
+With `Enable MIDI` on, each active slot with a MIDI In port runs one controller instance with its own protocol and options.
+Its feedback goes to the slot's MIDI Out port, which may differ from its MIDI In port.
 Several instances run at once.
+The Protocol listbox and the Controller options section configure the selected slot; their stored values belong to that slot.
 The `Standalone MIDI` checkbox writes the unit firmware gate
 ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1;
 TO-BE, E32). It is independent of `Enable MIDI`: it addresses the unit
-firmware, not a controller instance. It is grayed out while no unit is
-served.
+firmware, not a controller instance. It is grayed out until the per-family backend write lands (E32): families without a decoded gate word, the classic family included, stay grayed.
 The protocol listbox preselects by the rules of [`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §5.3; the choice is stored per device.
 Every listbox entry names its hosting domain ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1): a unit port is a device-domain entry and a USB port is a host-domain entry.
 The menu always lists the full port set: the unit's ports (device domain) and this GUI host's USB MIDI (host domain).

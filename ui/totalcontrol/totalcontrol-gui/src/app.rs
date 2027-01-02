@@ -3141,12 +3141,22 @@ pub enum Message {
     SetControllerOut(usize, bool),
     /// Settings: the protocol of one device.
     SetControllerProtocol(usize, String),
-    /// Settings: one option value of one protocol.
-    SetControllerOption { protocol: String, key: String, value: crate::host_settings::ControllerValue },
-    /// Settings: one key/button assignment of one protocol.
-    SetControllerAssignment { protocol: String, control: String, action: String },
-    /// Settings: restore the shipped key assignment of one protocol.
-    ResetControllerKeys(String),
+    /// Settings: the MIDI controller page the dialog shows.
+    SelectControllerSlot(usize),
+    /// Settings: activate or deactivate the shown slot.
+    SetControllerSlotInUse(bool),
+    /// Settings: the shown slot's MIDI In port, by device index.
+    SetControllerSlotIn(Option<usize>),
+    /// Settings: the shown slot's MIDI Out port, by device index.
+    SetControllerSlotOut(Option<usize>),
+    /// Settings: the shown slot's protocol.
+    SetControllerSlotProtocol(String),
+    /// Settings: one option value of one slot's protocol.
+    SetControllerOption { slot: usize, protocol: String, key: String, value: crate::host_settings::ControllerValue },
+    /// Settings: one key/button assignment of one slot's protocol.
+    SetControllerAssignment { slot: usize, protocol: String, control: String, action: String },
+    /// Settings: restore the shipped key assignment of one slot.
+    ResetControllerKeys(usize, String),
     /// Options menu: open the MIDI settings page.
     OptionsMidi,
     /// Options menu: open the OSC settings page.
@@ -4024,6 +4034,8 @@ pub struct TotalControl {
     /// The device the settings dialog configures, by index into
     /// `controller_devices`.
     pub controller_selected_device: usize,
+    /// The MIDI controller settings page the dialog shows (0..4).
+    pub controller_slot: usize,
     pub controller_instances: Vec<ControllerInstance>,
     pub controller_log: VecDeque<String>,
     pub show_controller_log: bool,
@@ -5051,6 +5063,7 @@ fn new_with_device_handle(
         controller_protocols,
         controller_devices,
         controller_selected_device: 0,
+        controller_slot: 0,
         controller_instances: Vec::new(),
         controller_log: VecDeque::new(),
         show_controller_log: false,
@@ -5447,6 +5460,8 @@ fn rebuild_osc_config(state: &mut TotalControl) {
 
 /// One running controller: an enabled input port with its protocol.
 pub struct ControllerInstance {
+    /// The settings page this instance runs for (0..4).
+    pub slot: usize,
     /// The persistence key of the device (`device:<i>` or `<card_id>:<i>`).
     pub device_key: String,
     pub device: crate::controllers::discover::MidiDevice,
@@ -5492,37 +5507,76 @@ fn controller_device_key(state: &TotalControl, device: &crate::controllers::disc
     )
 }
 
-/// Start or stop one worker per enabled input port. Option changes apply
-/// live; an unchanged instance keeps its navigation and feedback state.
+/// The listed device with a persistence key, when it is present.
+fn controller_device_by_key(
+    state: &TotalControl,
+    key: &str,
+) -> Option<crate::controllers::discover::MidiDevice> {
+    state
+        .controller_devices
+        .iter()
+        .find(|d| controller_device_key(state, d) == key)
+        .cloned()
+}
+
+/// The protocol a slot runs: its stored choice, else the §5.3
+/// preselection for its input device.
+fn slot_protocol(
+    state: &TotalControl,
+    choice: &crate::host_settings::SlotChoice,
+) -> String {
+    if !choice.protocol.is_empty() {
+        return choice.protocol.clone();
+    }
+    match controller_device_by_key(state, &choice.input_key) {
+        Some(device) => preselect_protocol(state, &device),
+        None => state
+            .controller_protocols
+            .iter()
+            .find(|p| p.map.is_some() && p.id() != "rme_arc_usb")
+            .map(|p| p.id().to_string())
+            .unwrap_or_default(),
+    }
+}
+
+/// Start or stop one worker per active slot with an input port. Option
+/// changes apply live; an unchanged instance keeps its navigation and
+/// feedback state.
 fn rebuild_controller_workers(state: &mut TotalControl) {
     use crate::controllers::discover::MidiDevice;
-    // The desired instances, in device-list order.
-    let mut wanted: Vec<(String, MidiDevice, String, bool)> = Vec::new();
-    // "None" selected: no controller device, so no active surface instance.
-    if state.controller_settings.enabled && state.controller_selected_device != usize::MAX {
-        for device in &state.controller_devices {
-            let key = controller_device_key(state, device);
-            let choice = state.controller_settings.device(&key);
-            if !choice.input {
+    // The desired instances, in slot order.
+    let mut wanted: Vec<(usize, String, MidiDevice, String, Option<crate::controllers::mackie::MidiPort>)> =
+        Vec::new();
+    if state.controller_settings.enabled {
+        for (slot, choice) in state.controller_settings.effective_slots().iter().enumerate() {
+            if !choice.in_use || choice.input_key.is_empty() {
                 continue;
             }
-            let protocol = if choice.protocol.is_empty() {
-                preselect_protocol(state, device)
-            } else {
-                choice.protocol.clone()
+            let Some(device) = controller_device_by_key(state, &choice.input_key) else {
+                continue;
             };
-            if protocol != "rme_arc_usb"
-                && state.controller_protocols.iter().any(|p| p.id() == protocol && p.map.is_some())
+            let protocol = slot_protocol(state, choice);
+            if protocol == "rme_arc_usb"
+                || !state
+                    .controller_protocols
+                    .iter()
+                    .any(|p| p.id() == protocol && p.map.is_some())
             {
-                wanted.push((key, device.clone(), protocol, choice.output));
+                continue;
             }
+            let output = if choice.output_key.is_empty() {
+                None
+            } else {
+                controller_device_by_key(state, &choice.output_key).map(|d| d.port())
+            };
+            wanted.push((slot, choice.input_key.clone(), device, protocol, output));
         }
     }
     // Drop instances that are no longer wanted; tell them to go offline.
     let old = std::mem::take(&mut state.controller_instances);
     let mut kept: Vec<ControllerInstance> = Vec::new();
     for mut inst in old {
-        if wanted.iter().any(|(k, _, p, _)| *k == inst.device_key && *p == inst.protocol) {
+        if wanted.iter().any(|(s, k, _, p, _)| *s == inst.slot && *k == inst.device_key && *p == inst.protocol) {
             kept.push(inst);
         } else if let Some(tx) = inst.tx.as_mut() {
             if let Some(map) = state
@@ -5539,12 +5593,13 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
     }
     // Build the new instance list, reusing kept state by key and protocol.
     let mut instances: Vec<ControllerInstance> = Vec::new();
-    for (index, (key, device, protocol, output)) in wanted.into_iter().enumerate() {
+    for (index, (slot, key, device, protocol, output)) in wanted.into_iter().enumerate() {
         let mut inst = kept
             .iter()
-            .position(|k| k.device_key == key && k.protocol == protocol)
+            .position(|k| k.slot == slot && k.device_key == key && k.protocol == protocol)
             .map(|pos| kept.remove(pos))
             .unwrap_or(ControllerInstance {
+                slot,
                 device_key: key.clone(),
                 device: device.clone(),
                 protocol: protocol.clone(),
@@ -5562,7 +5617,7 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
             .find(|p| p.id() == protocol)
             .and_then(|p| p.map.as_ref())
         {
-            let values = state.controller_settings.values_for(&protocol);
+            let values = state.controller_settings.values_for_slot(slot, &protocol);
             let target = map.option_choice(&values, "encoder_target");
             if crate::controllers::map::ENCODER_TARGETS.contains(&target.as_str()) {
                 inst.state.encoder_target = target;
@@ -5573,7 +5628,7 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
             instance: index,
             protocol: protocol.clone(),
             input: Some(port),
-            output: output.then_some(port),
+            output,
         };
         // An unchanged recipe keeps its running worker and sender; a
         // changed one restarts the worker, which re-syncs on Ready.
@@ -11757,7 +11812,7 @@ fn controller_window_for(state: &TotalControl, inst: usize) -> crate::mackie::Wi
         return Default::default();
     };
     let stereo = instance_map(state, inst)
-        .map(|m| m.behaviour_on(&state.controller_settings.values_for(&instance.protocol), "stereo_to_mono"))
+        .map(|m| m.behaviour_on(&state.controller_settings.values_for_slot(instance.slot, &instance.protocol), "stereo_to_mono"))
         .unwrap_or(false);
     let nav = &instance.state.nav;
     let strips = controller_row_strips(state, nav.bus, stereo);
@@ -11771,7 +11826,7 @@ fn controller_active(state: &TotalControl, inst: usize) -> bool {
         return false;
     };
     let background = instance_map(state, inst)
-        .map(|m| m.behaviour_on(&state.controller_settings.values_for(&instance.protocol), "background_disable"))
+        .map(|m| m.behaviour_on(&state.controller_settings.values_for_slot(instance.slot, &instance.protocol), "background_disable"))
         .unwrap_or(false);
     state.controller_settings.enabled
         && instance.tx.is_some()
@@ -11999,9 +12054,10 @@ fn notify_controllers(state: &mut TotalControl) {
         let Some(map) = instance_map(state, inst).cloned() else {
             continue;
         };
-        let values = state
-            .controller_settings
-            .values_for(&state.controller_instances[inst].protocol);
+        let values = state.controller_settings.values_for_slot(
+            state.controller_instances[inst].slot,
+            &state.controller_instances[inst].protocol,
+        );
         let arc_cfg = arc_pc_config(state);
         let ctx = controller_feedback_ctx(state, inst, &values, arc_cfg.as_ref());
         let mut out = Vec::new();
@@ -12020,7 +12076,7 @@ fn controller_meters(state: &mut TotalControl, inst: usize) {
     let Some(instance) = state.controller_instances.get(inst) else {
         return;
     };
-    let values = state.controller_settings.values_for(&instance.protocol);
+    let values = state.controller_settings.values_for_slot(instance.slot, &instance.protocol);
     let Some(map) = instance_map(state, inst).cloned() else {
         return;
     };
@@ -13712,9 +13768,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             | Message::SetControllerIn(_, _)
             | Message::SetControllerOut(_, _)
             | Message::SetControllerProtocol(_, _)
+            | Message::SetControllerSlotInUse(_)
+            | Message::SetControllerSlotIn(_)
+            | Message::SetControllerSlotOut(_)
+            | Message::SetControllerSlotProtocol(_)
             | Message::SetControllerOption { .. }
             | Message::SetControllerAssignment { .. }
-            | Message::ResetControllerKeys(_) => TcSync::Midi,
+            | Message::ResetControllerKeys(_, _) => TcSync::Midi,
             _ => TcSync::None,
         }
     } else {
@@ -13799,8 +13859,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         };
         let map = map.clone();
         let protocol = state.controller_instances[inst].protocol.clone();
-        let values = state.controller_settings.values_for(&protocol);
-        let assignments = state.controller_settings.assignments_for(&protocol);
+        let slot = state.controller_instances[inst].slot;
+        let values = state.controller_settings.values_for_slot(slot, &protocol);
+        let assignments = state.controller_settings.assignments_for_slot(slot, &protocol);
         let before = state.controller_instances[inst].state.nav.nav();
         let counts = controller_counts(state);
         let stereo = map.behaviour_on(&values, "stereo_to_mono");
@@ -14975,7 +15036,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // the submix selected in the GUI.
             for inst in 0..state.controller_instances.len() {
                 let protocol = state.controller_instances[inst].protocol.clone();
-                let values = state.controller_settings.values_for(&protocol);
+                let values = state.controller_settings.values_for_slot(state.controller_instances[inst].slot, &protocol);
                 if instance_map(state, inst)
                     .map(|m| m.behaviour_on(&values, "submix_linked"))
                     .unwrap_or(false)
@@ -15015,7 +15076,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if focused {
                 let any = (0..state.controller_instances.len()).any(|inst| {
                     let protocol = state.controller_instances[inst].protocol.clone();
-                    let values = state.controller_settings.values_for(&protocol);
+                    let values = state.controller_settings.values_for_slot(state.controller_instances[inst].slot, &protocol);
                     instance_map(state, inst)
                         .map(|m| m.behaviour_on(&values, "background_disable"))
                         .unwrap_or(false)
@@ -17244,11 +17305,73 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 rebuild_controller_workers(state);
             }
         }
-        Message::SetControllerOption { protocol, key, value } => {
+        Message::SelectControllerSlot(slot) => {
+            if slot < crate::host_settings::MIDI_CONTROLLER_SLOTS {
+                state.controller_slot = slot;
+                state.open_pick = None;
+            }
+        }
+        Message::SetControllerSlotInUse(on) => {
+            state.controller_settings.ensure_slots();
+            let slot = state.controller_slot;
+            state.controller_settings.slots[slot].in_use = on;
+            rebuild_controller_workers(state);
+        }
+        Message::SetControllerSlotIn(target) => {
+            let slot = state.controller_slot;
+            state.controller_settings.ensure_slots();
+            match target {
+                Some(index) => {
+                    if let Some(device) = state.controller_devices.get(index).cloned() {
+                        let key = controller_device_key(state, &device);
+                        // A port belongs to one slot: choosing it here
+                        // moves it from the slot that held it (§9).
+                        for other in state.controller_settings.slots.iter_mut() {
+                            if other.input_key == key {
+                                other.input_key = String::new();
+                            }
+                        }
+                        if state.controller_settings.slots[slot].protocol.is_empty() {
+                            let preselected = preselect_protocol(state, &device);
+                            state.controller_settings.slots[slot].protocol = preselected;
+                        }
+                        state.controller_settings.slots[slot].input_key = key;
+                        state.controller_settings.slots[slot].in_use = true;
+                    }
+                }
+                None => {
+                    state.controller_settings.slots[slot].input_key = String::new();
+                }
+            }
+            state.open_pick = None;
+            rebuild_controller_workers(state);
+        }
+        Message::SetControllerSlotOut(target) => {
+            let slot = state.controller_slot;
+            state.controller_settings.ensure_slots();
+            state.controller_settings.slots[slot].output_key = match target {
+                Some(index) => state
+                    .controller_devices
+                    .get(index)
+                    .map(|d| controller_device_key(state, d))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            state.open_pick = None;
+            rebuild_controller_workers(state);
+        }
+        Message::SetControllerSlotProtocol(protocol) => {
+            state.controller_settings.ensure_slots();
+            let slot = state.controller_slot;
+            state.controller_settings.slots[slot].protocol = protocol;
+            state.open_pick = None;
+            rebuild_controller_workers(state);
+        }
+        Message::SetControllerOption { slot, protocol, key, value } => {
             state
                 .controller_settings
                 .values
-                .entry(protocol.clone())
+                .entry(crate::host_settings::ControllerSettings::slot_scope(slot, &protocol))
                 .or_default()
                 .insert(key.clone(), value);
             // LCD options change the whole display: force a full rewrite.
@@ -17259,12 +17382,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             // The encoder target option sets the instance target.
             if key == "encoder_target" {
-                let values = state.controller_settings.values_for(&protocol);
+                let values = state.controller_settings.values_for_slot(slot, &protocol);
                 if let Some(crate::host_settings::ControllerValue::Choice(target)) =
                     values.get("encoder_target")
                 {
                     for inst in &mut state.controller_instances {
-                        if inst.protocol == protocol {
+                        if inst.slot == slot && inst.protocol == protocol {
                             inst.state.encoder_target = target.clone();
                         }
                     }
@@ -17274,18 +17397,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             rebuild_controller_workers(state);
             notify_controllers(state);
         }
-        Message::SetControllerAssignment { protocol, control, action } => {
+        Message::SetControllerAssignment { slot, protocol, control, action } => {
             state
                 .controller_settings
                 .assignments
-                .entry(protocol)
+                .entry(crate::host_settings::ControllerSettings::slot_scope(slot, &protocol))
                 .or_default()
                 .insert(control, action);
             state.open_pick = None;
             notify_controllers(state);
         }
-        Message::ResetControllerKeys(protocol) => {
-            state.controller_settings.assignments.remove(&protocol);
+        Message::ResetControllerKeys(slot, protocol) => {
+            state
+                .controller_settings
+                .assignments
+                .remove(&crate::host_settings::ControllerSettings::slot_scope(slot, &protocol));
             notify_controllers(state);
         }
         Message::ToggleControllerLog => {
@@ -22119,7 +22245,7 @@ fn device_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 /// Sections of a settings page column, separated by
 /// `theme::DIALOG_SECTION_GAP` (GUI-SPEC §16.11, level 3).
 /// The MIDI settings page as one definition (GUI-SPEC §1.4, §16.11):
-/// the master switches, the controller listbox, the protocol
+/// the master switches, the controller tabs, the protocol
 /// listbox and the selected definition's options. The first block
 /// carries no heading: a heading repeating the dialog title renders
 /// nothing (level 3).
@@ -22145,8 +22271,18 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     let mut sections = vec![DialogSection::new(
         "",
         vec![
+            // The firmware standalone gate (E32): it addresses the unit,
+            // not a controller instance, and stays grayed until the
+            // per-family backend write lands (decoded for the packed
+            // families; the classic family has no decoded word yet).
             DialogItem::Row(RowDef::check(check_elem(
-                "Enable MIDI",
+                "Standalone MIDI",
+                false,
+                Message::SetControllersEnabled(midi_on),
+                false,
+            ))),
+            DialogItem::Row(RowDef::check(check_elem(
+                "Enable MIDI Control",
                 midi_on,
                 Message::SetControllersEnabled(!midi_on),
                 true,
@@ -22160,52 +22296,87 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
         ],
     )];
 
-    // The controller listbox: "None" plus one entry per USB MIDI port and
-    // unit port. "None" selects no controller; the device-specific rows
-    // below are then omitted entirely (their height is not predictable,
-    // so they are gone rather than replaced by placeholders).
+    // The Controller section (GUI-SPEC §1.4): four independent settings
+    // pages as tabs. MIDI In, MIDI Out, protocol and options below
+    // store the shown tab's settings.
     let devices = &state.controller_devices;
-    let none_selected = state.controller_selected_device == usize::MAX;
+    let slot = state.controller_slot.min(crate::host_settings::MIDI_CONTROLLER_SLOTS - 1);
+    let choice = state.controller_settings.slot(slot);
     let displays: Vec<String> = devices.iter().map(|d| d.display()).collect();
-    let mut device_options: Vec<String> = vec!["None".to_string()];
-    device_options.extend(displays.iter().cloned());
-    let selected_display = if none_selected {
-        "None".to_string()
-    } else {
-        let idx = state
-            .controller_selected_device
-            .min(displays.len().saturating_sub(1));
-        displays.get(idx).cloned().unwrap_or_else(|| "None".to_string())
+    let mut port_options: Vec<String> = vec!["None".to_string()];
+    port_options.extend(displays.iter().cloned());
+    let display_for_key = |key: &str| -> String {
+        devices
+            .iter()
+            .find(|d| controller_device_key(state, d) == key)
+            .map(|d| d.display())
+            .unwrap_or_else(|| "None".to_string())
     };
-    let mut controller_items: Vec<DialogItem<'static>> = vec![DialogItem::Row(
-        RowDef::labelled(
-            "Controller",
-            PrimaryDef::Pick(PickDef {
-                id: 9201,
-                choices: device_options,
-                selected: selected_display,
-                enabled: midi_on,
-                on_select: Rc::new(move |display: String| {
-                    if display == "None" {
-                        Message::SelectControllerDevice(usize::MAX)
-                    } else {
-                        let index = displays
-                            .iter()
-                            .position(|d| *d == display)
-                            .unwrap_or(0);
-                        Message::SelectControllerDevice(index)
-                    }
-                }),
-            }),
-        ),
-    )];
-    if none_selected {
-        sections.push(
-            DialogSection::new("MIDI controller", controller_items)
-                .tip("Use a MIDI controller to control the mixer."),
-        );
-        return sections;
+    let in_selected = display_for_key(&choice.input_key);
+    let out_selected = display_for_key(&choice.output_key);
+    let index_for_display = |displays: &[String], display: &str| -> Option<usize> {
+        if display == "None" {
+            None
+        } else {
+            displays.iter().position(|d| d == display)
+        }
+    };
+
+    // The four settings pages as tabs: each tab shows the same rows,
+    // storing that controller's settings (GUI-SPEC §1.4).
+    let mut tab_row = row![].spacing(2).align_y(iced::Alignment::Center);
+    for n in 0..crate::host_settings::MIDI_CONTROLLER_SLOTS {
+        let mut tab = button(arc_menu_label(
+            ["1", "2", "3", "4"][n],
+            text_size,
+        ))
+        .padding([theme::SPACE_SM * f, theme::SPACE_XL * f])
+        .style(theme::settings_tab(n == slot));
+        if midi_on && n != slot {
+            tab = tab.on_press(Message::SelectControllerSlot(n));
+        }
+        tab_row = tab_row.push(tab);
     }
+
+    let mut controller_items: Vec<DialogItem<'static>> = vec![
+        DialogItem::Row(RowDef::full(tab_row.into())),
+        DialogItem::Row(RowDef::check(check_elem(
+            "In Use",
+            choice.in_use,
+            Message::SetControllerSlotInUse(!choice.in_use),
+            midi_on,
+        ))),
+        DialogItem::Row(RowDef::labelled(
+            "MIDI In",
+            PrimaryDef::Pick(PickDef {
+                id: 9203,
+                choices: port_options.clone(),
+                selected: in_selected,
+                enabled: midi_on,
+                on_select: {
+                    let displays = displays.clone();
+                    Rc::new(move |display: String| {
+                        Message::SetControllerSlotIn(index_for_display(&displays, &display))
+                    })
+                },
+            }),
+        )),
+        DialogItem::Row(RowDef::labelled(
+            "MIDI Out",
+            PrimaryDef::Pick(PickDef {
+                id: 9204,
+                choices: port_options,
+                selected: out_selected,
+                enabled: midi_on,
+                on_select: {
+                    let displays = displays.clone();
+                    Rc::new(move |display: String| {
+                        Message::SetControllerSlotOut(index_for_display(&displays, &display))
+                    })
+                },
+            }),
+        )),
+    ];
     if devices.is_empty() {
         controller_items.push(DialogItem::Row(RowDef::full(
             text("No MIDI ports found.")
@@ -22214,52 +22385,14 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
                 .into(),
         )));
         sections.push(
-            DialogSection::new("MIDI controller", controller_items)
+            DialogSection::new("Controller", controller_items)
                 .tip("Use a MIDI controller to control the mixer."),
         );
         return sections;
     }
-    let dev_idx = state.controller_selected_device.min(devices.len() - 1);
-    let device = &devices[dev_idx];
 
-    // The selected device's input and output enable.
-    let key = controller_device_key(state, device);
-    let choice = state.controller_settings.device(&key);
-    let in_check = {
-        let mut cb = checkbox(choice.input)
-            .font(iced::Font::DEFAULT)
-            .label("MIDI In")
-            .text_size(text_size)
-            .style(theme::checkbox);
-        if midi_on {
-            cb = cb.on_toggle(move |_| Message::SetControllerIn(dev_idx, !choice.input));
-        }
-        cb
-    };
-    let out_check = {
-        let mut cb = checkbox(choice.output)
-            .font(iced::Font::DEFAULT)
-            .label("MIDI Out")
-            .text_size(text_size)
-            .style(theme::checkbox);
-        if midi_on {
-            cb = cb.on_toggle(move |_| Message::SetControllerOut(dev_idx, !choice.output));
-        }
-        cb
-    };
-    controller_items.push(DialogItem::Row(RowDef::full(
-        row![in_check, out_check]
-            .spacing(theme::SPACE_MD * f)
-            .align_y(iced::Alignment::Center)
-            .into(),
-    )));
-
-    // The protocol listbox and the file line.
-    let protocol_id = if choice.protocol.is_empty() {
-        preselect_protocol(state, device)
-    } else {
-        choice.protocol.clone()
-    };
+    // The selected page's protocol and options.
+    let protocol_id = slot_protocol(state, &choice);
     let protocols = &state.controller_protocols;
     // The ARC definition never appears as a generic controller protocol.
     // It runs only through the ARC surface configuration.
@@ -22287,7 +22420,7 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
                     .find(|(n, _)| *n == name)
                     .map(|(_, id)| id.clone())
                     .unwrap_or_default();
-                Message::SetControllerProtocol(dev_idx, id)
+                Message::SetControllerSlotProtocol(id)
             }),
         }),
     )));
@@ -22295,9 +22428,9 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
     match loaded.filter(|p| p.map.is_some()) {
         Some(loaded) => {
             let map = loaded.map.as_ref().expect("filtered above");
-            let items = controller_options_items(state, map, &protocol_id, midi_on);
+            let items = controller_options_items(state, map, &protocol_id, slot, midi_on);
             sections.push(
-                DialogSection::new("MIDI controller", controller_items)
+                DialogSection::new("Controller", controller_items)
                     .tip("Use a MIDI controller to control the mixer."),
             );
             sections.push(
@@ -22316,7 +22449,7 @@ fn midi_sections(state: &TotalControl) -> Vec<crate::widgets::dialog::DialogSect
                     .into(),
             )));
             sections.push(
-                DialogSection::new("MIDI controller", controller_items)
+                DialogSection::new("Controller", controller_items)
                     .tip("Use a MIDI controller to control the mixer."),
             );
         }
@@ -22330,6 +22463,7 @@ fn controller_options_items(
     state: &TotalControl,
     map: &crate::controllers::map::ControllerMap,
     protocol_id: &str,
+    slot: usize,
     midi_on: bool,
 ) -> Vec<crate::widgets::dialog::DialogItem<'static>> {
     use crate::controllers::map::Form;
@@ -22337,7 +22471,7 @@ fn controller_options_items(
     use std::rc::Rc;
     let text_size = state.dialog_text_size;
     let f = text_size / 14.0;
-    let values = state.controller_settings.values_for(protocol_id);
+    let values = state.controller_settings.values_for_slot(slot, protocol_id);
     let mut items: Vec<DialogItem<'static>> = Vec::new();
     let mut last_group: Option<String> = None;
     for opt in &map.options {
@@ -22382,6 +22516,7 @@ fn controller_options_items(
                     .style(theme::checkbox);
                 if enabled {
                     let msg = Message::SetControllerOption {
+                        slot,
                         protocol,
                         key,
                         value: crate::host_settings::ControllerValue::Bool(!current),
@@ -22401,6 +22536,7 @@ fn controller_options_items(
                         + if width == 0.0 { 0.0 } else { theme::SPACE_MD * f };
                     if enabled {
                         let msg = Message::SetControllerOption {
+                            slot,
                             protocol: protocol.clone(),
                             key: key.clone(),
                             value: crate::host_settings::ControllerValue::Choice(
@@ -22459,6 +22595,7 @@ fn controller_options_items(
                                 .map(|(_, v)| v.clone())
                                 .unwrap_or_default();
                             Message::SetControllerOption {
+                                slot,
                                 protocol: protocol.clone(),
                                 key: key.clone(),
                                 value: crate::host_settings::ControllerValue::Choice(value),
@@ -22468,7 +22605,7 @@ fn controller_options_items(
                 )));
             }
             Form::Button => {
-                let msg = Message::ResetControllerKeys(protocol.clone());
+                let msg = Message::ResetControllerKeys(slot, protocol.clone());
                 let b = button(strip::centered_label_auto(opt.label.clone(), text_size))
                     .padding([theme::SPACE_SM * f, theme::SPACE_LG * f])
                     .style(theme::ghost_button);
@@ -22494,7 +22631,7 @@ fn controller_options_items(
             .map(|opt| map.option_bool(&values, opt))
             .unwrap_or(true);
         if table_on && midi_on {
-            let assignments = state.controller_settings.assignments_for(protocol_id);
+            let assignments = state.controller_settings.assignments_for_slot(slot, protocol_id);
             items.push(DialogItem::Subsection("Key assignment".to_string()));
             // Unavailable actions stay listed, marked as such.
             let display = |a: &str| -> String {
@@ -22538,6 +22675,7 @@ fn controller_options_items(
                                 .cloned()
                                 .unwrap_or_else(|| "none".to_string());
                             Message::SetControllerAssignment {
+                                slot,
                                 protocol: protocol.clone(),
                                 control: control_id.clone(),
                                 action,
@@ -33637,6 +33775,64 @@ mod tests {
         // Unchecking the input stops the instance.
         let _ = update(&mut state, Message::SetControllerIn(index, false));
         assert!(state.controller_instances.is_empty());
+    }
+
+    #[test]
+    fn slot_pages_store_in_out_and_options_per_controller() {
+        // GUI-SPEC §1.4: four independent settings pages. The selected
+        // page stores its In port, Out port, protocol and options.
+        let mut state = new(true, None, None);
+        super::refresh_controller_devices(&mut state);
+        let index = |state: &TotalControl, key: &str| {
+            state
+                .controller_devices
+                .iter()
+                .position(|d| super::controller_device_key(state, d) == key)
+                .expect("unit port listed")
+        };
+        let i0 = index(&state, "device:0");
+        let i1 = index(&state, "device:1");
+        let (port0, port1) = (
+            state.controller_devices[i0].port(),
+            state.controller_devices[i1].port(),
+        );
+        let _ = update(&mut state, Message::SetControllersEnabled(true));
+        let _ = update(&mut state, Message::SelectControllerSlot(1));
+        let _ = update(&mut state, Message::SetControllerSlotIn(Some(i1)));
+        let _ = update(&mut state, Message::SetControllerSlotOut(Some(i0)));
+        assert_eq!(state.controller_instances.len(), 1);
+        let inst = &state.controller_instances[0];
+        assert_eq!(inst.slot, 1);
+        let worker = inst.worker.as_ref().unwrap();
+        assert_eq!(worker.input, Some(port1));
+        assert_eq!(worker.output, Some(port0));
+        // Options belong to the page that set them.
+        let _ = update(
+            &mut state,
+            Message::SetControllerOption {
+                slot: 1,
+                protocol: "mackie_control".into(),
+                key: "full_lcd".into(),
+                value: crate::host_settings::ControllerValue::Bool(false),
+            },
+        );
+        assert_eq!(
+            state.controller_settings.values_for_slot(1, "mackie_control")["full_lcd"],
+            crate::host_settings::ControllerValue::Bool(false)
+        );
+        assert!(!state
+            .controller_settings
+            .values_for_slot(0, "mackie_control")
+            .contains_key("full_lcd"));
+        // Choosing a port already assigned moves it to the selected page.
+        let _ = update(&mut state, Message::SelectControllerSlot(0));
+        let _ = update(&mut state, Message::SetControllerSlotIn(Some(i1)));
+        assert_eq!(state.controller_settings.slot(1).input_key, "");
+        assert_eq!(state.controller_instances.len(), 1);
+        assert_eq!(state.controller_instances[0].slot, 0);
+        // MIDI Out None: the instance runs without feedback.
+        let _ = update(&mut state, Message::SetControllerSlotOut(None));
+        assert_eq!(state.controller_instances[0].worker.as_ref().unwrap().output, None);
     }
 
     #[test]

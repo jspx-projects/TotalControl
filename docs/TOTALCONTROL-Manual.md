@@ -3177,18 +3177,20 @@ Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
    on a different computer — one running the GUI against a remote
    TotalControl — runs in that GUI, so that computer needs TotalControl GUI
    running. OSC runs in TotalControl and needs no window.
-2. On the MIDI page, turn on `Enable MIDI`. Pick the controller in the
-   `Controller` list — every USB MIDI port and the unit's own ports are
-   listed — then check `MIDI In` (and `MIDI Out` for feedback). Each checked
-   input runs one controller, and changes take effect immediately. Several
+2. On the MIDI page, turn on `Enable MIDI Control`. In the `Controller`
+   section, pick a tab from 1 to 4: each tab is one controller's own settings
+   page, and the rows below it store that controller's settings. Check
+   `In Use`, then pick its port in `MIDI In` — every USB MIDI port and the
+   unit's own ports are listed — and optionally a different port in
+   `MIDI Out` for feedback. Changes take effect immediately. Up to four
    controllers can run at once.
 3. The `Protocol` list preselects the matching definition. The
    `Controller options` heading names the definition file in its tooltip.
-   The options below belong to that definition.
+   The options below belong to the selected controller.
 4. Move a fader: the matching channel strip moves, and its name turns
    brown while it is in the surface's 8-channel window.
 
-Every entry in the `Controller` list names where it lives: a unit port or
+Every entry in the `MIDI In` and `MIDI Out` lists names where it lives: a unit port or
 a local USB port. You always see and edit the full list in the GUI. Where
 a controller runs depends on where it is plugged in. On the TotalControl
 computer it runs in TotalControl, and its settings are stored there and
@@ -3208,12 +3210,14 @@ Mackie options: `Full Mackie protocol` (off leaves only the simple CC
 commands below), `Submix linked`, `Full LCD support`, `Send user defined
 names`, `Map Stereo to 2 Mono Channels`, `Submix Selection in
 Input/Playback Row`, `Disable MIDI in background`, `Send level messages`
-and `Peak hold`. Leave `MIDI Out` unchecked when no feedback is needed.
+and `Peak hold`. Leave `MIDI Out` on `None` when no feedback is needed;
+the controller still works, but its channel block is not marked as the
+remote target.
 `Show MIDI debug log` opens the traffic panel.
 
 The RME ARC USB is supported as a remote. Plug it in; it is enabled on
 the `ARC USB Settings` tab of `Options > ARC`, not in the
-`Controller` list of the MIDI page.
+`MIDI In`/`MIDI Out` lists of the MIDI page.
 Its 15 keys
 and the footswitch trigger Control Room actions, the encoder adjusts the
 volume of its target (Main Out or a phones mix), and the key LEDs follow

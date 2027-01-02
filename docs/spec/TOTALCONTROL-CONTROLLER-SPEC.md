@@ -599,17 +599,25 @@ The rows, in order:
 
 | Row | Control | Form |
 |---|---|---|
-| 1 | Enable MIDI | checkbox, the master switch of the MIDI part |
-| 2 | Show MIDI debug log | checkbox |
-| 3 | Controller | listbox: one entry per device of §5.1 |
-| 4 | MIDI In / MIDI Out | two checkboxes for the selected device |
-| 5 | Protocol | listbox: the Mackie Control definition, preselected by §5.3 |
-| 6 | Controller options | section: the presentation of the selected definition, §4.6, when one is loaded |
-| 7 | Assignment | the assignment table of §4.5, inside the Controller options section when present |
+| 1 | Standalone MIDI | checkbox, the unit firmware gate (TO-BE, E32); independent of row 2 |
+| 2 | Enable MIDI Control | checkbox, the master switch of the MIDI part |
+| 3 | Show MIDI debug log | checkbox |
+| 4 | Controller tabs `1`–`4` | tab strip at the head of the Controller section, with the slot's `In Use` checkbox |
+| 5 | MIDI In | listbox: `None` plus one entry per device of §5.1, for the selected slot |
+| 6 | MIDI Out | listbox: `None` plus the same entries, the selected slot's feedback port |
+| 7 | Protocol | listbox: the Mackie Control definition, preselected by §5.3, for the selected slot's bound controller |
+| 8 | Controller options | section: the presentation of the selected definition, §4.6, when one is loaded |
+| 9 | Assignment | the assignment table of §4.5, inside the Controller options section when present |
+
+Each slot is an independent settings page.
+Its `In Use` state, MIDI In port, MIDI Out port, protocol, option values and key assignments are stored per slot; selecting another slot recalls that slot's stored rows.
+An active slot with MIDI In `None` runs no instance.
+An active slot with MIDI Out `None` runs its instance without feedback, and its channel block is not marked as the remote target.
+Choosing a MIDI In port already assigned to another slot moves that port to the selected slot, leaving the other slot active with MIDI In `None`.
 
 The Controller options heading carries a tooltip naming the definition file.
 No row shows a file and version line.
-`Enable MIDI` switches the whole MIDI part. With `Enable MIDI` off the engine opens no
+`Enable MIDI Control` switches the whole MIDI part and enables the Controller section. With it off the engine opens no
 port. The device, protocol and option choices stay stored while it is off.
 Every change applies at once. An option with `requires` is grayed out while
 the requirement is off.
