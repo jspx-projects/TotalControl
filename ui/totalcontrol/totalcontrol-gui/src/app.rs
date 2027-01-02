@@ -5593,9 +5593,17 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
     // The desired instances, in slot order.
     let mut wanted: Vec<(usize, String, MidiDevice, String, Option<crate::controllers::mackie::MidiPort>)> =
         Vec::new();
+    // Executor by attachment host (CONTROLLER-SPEC §2.1): a GUI
+    // linked to TCS runs only this host's host-domain pages; the
+    // unit's own pages run in TCS. A standalone GUI runs every
+    // domain locally.
+    let linked = state.tc_client.is_some();
     if state.controller_settings.enabled {
         for (slot, choice) in state.controller_settings.effective_slots().iter().enumerate() {
             if !choice.in_use || choice.input_key.is_empty() {
+                continue;
+            }
+            if linked && choice.device_domain() {
                 continue;
             }
             let Some(device) = controller_device_by_key(state, &choice.input_key) else {
@@ -5610,7 +5618,9 @@ fn rebuild_controller_workers(state: &mut TotalControl) {
             {
                 continue;
             }
-            let output = if choice.output_key.is_empty() {
+            let output = if choice.output_key.is_empty()
+                || (linked && crate::host_settings::is_device_key(&choice.output_key))
+            {
                 None
             } else {
                 controller_device_by_key(state, &choice.output_key).map(|d| d.port())
@@ -5882,6 +5892,14 @@ fn capture_gui_config(state: &TotalControl) -> GuiConfig {
         settings_text_size: Some(state.settings_text_size),
         midi_log_text_size: Some(state.midi_log_text_size),
         osc_log_text_size: Some(state.osc_log_text_size),
+        // The store follows the executor (CONTROLLER-SPEC §2.1): a
+        // linked GUI keeps only its host-domain pages here; a
+        // standalone GUI keeps the whole document it runs.
+        controller_settings: Some(if state.tc_client.is_some() {
+            state.controller_settings.host_projection()
+        } else {
+            state.controller_settings.clone()
+        }),
         workspace_last_dir: state.workspace_last_dir.clone(),
         load_rec_play_with_snapshot: state.load_rec_play_with_snapshot,
         load_groups_with_snapshot: state.load_groups_with_snapshot,
@@ -6082,6 +6100,19 @@ fn apply_gui_config(state: &mut TotalControl, config: &GuiConfig) {
         theme::dialog_text_size(config.midi_log_text_size.unwrap_or(config.dialog_text_size));
     state.osc_log_text_size =
         theme::dialog_text_size(config.osc_log_text_size.unwrap_or(config.dialog_text_size));
+    // Host-domain controller pages (CONTROLLER-SPEC §2.1, §10):
+    // linked, they overlay the current document's host pages and
+    // TCS adoption supplies the device pages; standalone, the
+    // stored document is the whole configuration.
+    if let Some(stored) = &config.controller_settings {
+        if state.tc_client.is_some() {
+            state
+                .controller_settings
+                .merge_host_projection(stored);
+        } else {
+            state.controller_settings = stored.clone();
+        }
+    }
     apply_vu_release(state);
     apply_meter_post_fx(state);
     state.workspace_last_dir = config.workspace_last_dir.clone();
@@ -7950,6 +7981,18 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetLoadGroupsWithSnapshot(_)
             | Message::SetLoadRoomEqWithSnapshot(_)
             | Message::SetSnapshotDoNotLoad(_)
+            | Message::SetControllersEnabled(_)
+            | Message::ToggleControllerLog
+            | Message::SetControllerIn(..)
+            | Message::SetControllerOut(..)
+            | Message::SetControllerProtocol(..)
+            | Message::SetControllerSlotInUse(_)
+            | Message::SetControllerSlotIn(_)
+            | Message::SetControllerSlotOut(_)
+            | Message::SetControllerSlotProtocol(_)
+            | Message::SetControllerOption { .. }
+            | Message::SetControllerAssignment { .. }
+            | Message::ResetControllerKeys(..)
     )
 }
 
@@ -13390,16 +13433,27 @@ fn apply_tc_client_update(
                 }
             }
             "midi" => {
-                if let Ok(settings) =
+                // The TCS document carries the device-domain pages
+                // (CONTROLLER-SPEC §2.1, §10); this host's host-domain
+                // pages overlay it from the GUI config state.
+                let mut adopted = false;
+                if let Ok(mut settings) =
                     serde_json::from_value::<crate::host_settings::ControllerSettings>(data.clone())
                 {
+                    let host = state.controller_settings.host_projection();
+                    settings.merge_host_projection(&host);
                     state.controller_settings = settings;
+                    adopted = true;
                 }
                 if let Some(v) = data.get("card_id").and_then(|v| v.as_str()) {
                     if !v.is_empty() && v != state.served_card_id {
                         state.served_card_id = v.to_string();
                         refresh_controller_devices(state);
+                        adopted = true;
                     }
+                }
+                if adopted {
+                    rebuild_controller_workers(state);
                 }
             }
             "arc" => {
@@ -19382,8 +19436,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             TcSync::Midi => {
+                // TCS stores and runs the device-domain pages only
+                // (CONTROLLER-SPEC §2.1, §10); host-domain pages stay
+                // in this GUI's GUI config.
                 if let Ok(change) =
-                    serde_json::to_value(&state.controller_settings)
+                    serde_json::to_value(&state.controller_settings.device_projection())
                 {
                     if let Some(link) = &state.tc_client {
                         link.settings_set("midi", change);

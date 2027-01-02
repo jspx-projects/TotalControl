@@ -352,9 +352,10 @@ The GUI config restores the durable presentation state:
 - the snapshot load preferences: Include Record/Play, Include Groups,
   Include Room EQ and the Do not load level;
 - the settings-dialog text size (GUI-SPEC §16.11.1);
-- GUI-owned controller configuration: the USB MIDI ports and ARC USB of
-  this GUI's own host, only when this GUI's TCS is remote or absent
-  ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1);
+- GUI-owned controller configuration: this host's host-domain
+  controller pages — the USB MIDI ports and ARC USB of this GUI's own
+  host, in every mode
+  ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1, §10);
 - the per-channel controller-visibility masks (GUI-local in every
   mode, including tc-client mode);
 - the assigned name-field colour of every channel;
@@ -431,7 +432,7 @@ quantum or period and the source-rate lock are in
 | Selected unit | The model and serial of the unit TotalControl serves. A successful unit switch records it. Selection priority is: the unit served in this process, the command-line identity, the stored selected unit, the tray last-requested hint, then the only present unit |
 | Remote | The Remote server enable flag (default on), the user-management enable flag (default on), and the stored Remote listener port. The port binds at the next TCS start. An explicit `--http` or `--udp` address wins over the stored port |
 | Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. Each entry stores the plaintext token beside its hashes when written through the settings plane. A full settings session receives that stored token for editing. A hash-only legacy entry serves an empty token. A blank password on save keeps the existing credential. |
-| MIDI controllers (TCS-owned) | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol, for the unit's own ports and the TCS host's USB MIDI |
+| MIDI controllers (TCS-owned) | Enabled, debug log, the device-domain slot pages' input/output ports and protocol, per-slot option values, per-slot key assignments, for the unit's own ports |
 | OSC | Enabled, dialect, receive port, send port, feedback destination. TCS binds the listener and runs it with or without a GUI. |
 | Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
 | Meters | OVR full-scale sample count (global, 1–15, default 3). TotalControl owns it because every client must observe the same OVR rule. The store range covers every value a device can report. The GUI selection offers 1–9. |
@@ -439,8 +440,10 @@ quantum or period and the source-rate lock are in
 The OSC receive port defaults to 7001 and the send port to 9001.
 OSC configuration is a TCS setting (the `osc` settings page), not GUI
 config.
-A MIDI controller instance is one enabled input port with its protocol; its
+A MIDI controller instance is one enabled slot page with its protocol; its
 navigation state (row, window, submix, trim) is runtime state, not persisted.
+TCS runs the device-domain pages; the GUI on each host runs that host's
+host-domain pages ([`TOTALCONTROL-CONTROLLER-SPEC.md`](TOTALCONTROL-CONTROLLER-SPEC.md) §2.1).
 The device key is `device:<i>` for the open unit's ports and `<card_id>:<i>`
 for a separate USB card.
 `device:<i>` counts the unit card's ports only, in rawmidi order.

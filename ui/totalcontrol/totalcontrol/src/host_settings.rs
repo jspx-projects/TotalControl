@@ -3,5 +3,5 @@
 //! keeps the historical crate path.
 
 pub use totalcontrol_core::controllers::settings::{
-    ControllerSettings, ControllerValue, DeviceChoice,
+    ControllerSettings, ControllerValue, DeviceChoice, SlotChoice, is_device_key,
 };

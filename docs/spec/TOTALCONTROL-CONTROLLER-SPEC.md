@@ -16,7 +16,7 @@ in their options, not in their machinery.
 | Loader and search order | implemented |
 | Engine | implemented, parity-tested against the Mackie codec |
 | Settings dialog | implemented |
-| Hosting domains (§2.1) | specified; the shared engine library is implemented in core, executor-by-attachment hosting and the DIN bridge are pending implementation |
+| Hosting domains (§2.1) | implemented: slot pages run in their domain executor (§10); the DIN bridge is pending implementation |
 | Shipped definition files | Mackie Control and RME ARC USB; the ARC live-unit verification is open in its protocol document |
 
 ## Contents
@@ -689,9 +689,10 @@ GUI's masks unchanged.
 The engine applies the main hide state when it builds a controller's
 channel list: a main-hidden channel is in no controller's list, and
 navigation, banks and windows count visible channels only. Feedback
-uses the same list: a hidden channel receives no feedback. The slot
-bits bind to an instance when the slot is assigned (§13); until then no
-instance reads them.
+uses the same list: a hidden channel receives no feedback.
+Instances are bound to slot pages (§2.1): TCS runs the device-domain
+pages, and the GUI on each host runs that host's host-domain pages.
+Filtering a controller's channel list by its slot bits is open (§13).
 
 The Colour control assigns the colour of the channel strip.
 The choices are `white (default)`, `grey`, `orange`, `red`, `blue`,
@@ -716,8 +717,8 @@ every other channel there.
 
 In TotalControl the dialog opens from the Options menu as `Channel Layout`,
 below `Remote`. It is one dialog with the three family tabs. The
-controller columns of a slot whose instance is not enabled are shown but
-inert: no instance reads them until the slot is bound (§9, §2.1).
+controller columns of a slot with no enabled instance are shown but
+inert.
 Edits apply at once and persist per the table above.
 OK closes the dialog. Cancel closes it and restores the main hide state,
 the slot bits and the assigned colours to their state at open time.
@@ -744,6 +745,17 @@ so the enable state survives a unit switch; a separate USB card uses
 It never counts a USB card. `<card_id>:<i>` counts that card's ports only.
 Each `<i>` is the port's ordinal among that card's ports.
 A gap in rawmidi numbering does not change any port's ordinal.
+The TCS settings `midi` document carries the device-domain projection
+of the one controller document: device-domain pages, their per-slot
+option values and assignments, and the legacy device choices keyed by
+a device-domain key.
+Each GUI config carries that host's host-domain projection: the
+host-domain pages, their per-slot values and assignments, and the
+legacy choices keyed by a host key.
+The GUI presents the union of the two projections.
+An edit to a page goes to its owner's store (§2.1).
+A page with no input key belongs to neither domain yet and rides in
+the host projection as a GUI-side preset.
 
 | Field | Shape |
 |---|---|
@@ -794,7 +806,7 @@ action, a new state or a new behaviour.
 | open | Snapshot currency for the `action_state` LED of a snapshot key |
 | open | Window membership of a device-domain surface for the remote tint: TCS runs the window, the GUI paints it. The status that carries the membership to the GUI is not designed |
 | open | The record set of a visibility-mask dialog edit on the Remote wire (§9.1). Deciding capture: toggle one controller column for one channel in TotalMix Remote against a host and record the wire set |
-| open | Binding controller instances to the abstract slots (§9.1): no instance reads the slot bits until a slot assignment exists |
+| open | Applying the visibility slot bits in controller channel lists (§9.1): instances are bound to slot pages, and no instance reads the slot bits yet. The mask is GUI-local (§9.1); TCS-run instances read it once it is served in TCS-state |
 | open | DIN bridge forwarding while a controller runs (§2.1): a second host reader on the unit rawmidi port receives the same DIN input TCS executes, and host DIN-out writes merge with feedback writes. Deciding test: with hardware attached, a DIN keyboard and Mackie surface on one port, a host reader and writer beside the running instance |
 | open | Rawmidi port coexistence (§2.1): the engine and the bridge must not exclusive-capture a port a DAW holds. Deciding test: a second-opener open against a DAW-held unit port |
 | open | Standalone-MIDI gate forwarding (§2.1): with the firmware gate on, DIN Mackie input executes in the unit and must not also execute in TCS. Deciding test: hardware attached, gate on, a Mackie surface on DIN, a host reader on the unit rawmidi port: the Mackie stream is present or absent on the host port, and a fader move from the surface moves the mixer once or twice. The UCX II family gate word is reported as `0x307c` and is unverified in this specification (FIREFFACE-UCX-II §10) |

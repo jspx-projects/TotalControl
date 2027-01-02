@@ -176,6 +176,13 @@ pub struct GuiConfig {
     /// `dialog_text_size`.
     #[serde(default)]
     pub osc_log_text_size: Option<f32>,
+    /// This host's host-domain controller pages (CONTROLLER-SPEC
+    /// §2.1, §10): the pages attached to this host's own ports, run
+    /// by the GUI on this host. `None` in files written before the
+    /// store split; the first TCS adoption then preserves any
+    /// host pages the TCS document still carries.
+    #[serde(default)]
+    pub controller_settings: Option<crate::host_settings::ControllerSettings>,
 }
 
 impl Default for GuiConfig {
@@ -196,6 +203,7 @@ impl Default for GuiConfig {
             settings_text_size: None,
             midi_log_text_size: None,
             osc_log_text_size: None,
+            controller_settings: None,
         }
     }
 }
